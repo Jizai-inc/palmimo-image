@@ -162,7 +162,7 @@
         "mode": "0644"
       },
       {
-        "path": "usr/share/doc/palmimo-otelcol/otelcol-contrib_0.166.0_linux_arm64.tar.gz.sbom.json",
+        "path": "usr/share/doc/palmimo-otelcol/sbom.spdx.json",
         "owner": "root",
         "group": "root",
         "mode": "0644"
@@ -247,7 +247,7 @@
         "path": "var/lib/palmimo/otelcol",
         "owner": "user",
         "group": "palmimo-otelcol",
-        "mode": "0750"
+        "mode": "2750"
       }
     ],
     "external_binaries": [

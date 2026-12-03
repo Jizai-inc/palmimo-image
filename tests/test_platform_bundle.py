@@ -62,10 +62,17 @@ def _stub_uv(tmp_path: Path, version: str | None = None) -> Path:
     return stub
 
 
+def _collector_entry(manifest: dict) -> dict:
+    return next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-contrib")
+
+
 def _offline_collector_bundle(source: Path, dest: Path) -> Path:
     shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    manifest_path = dest / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    entry = _collector_entry(manifest)
     stub = dest.parent / "fake-otelcol"
-    stub.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 99\necho otelcol-contrib version 0.166.0\n')
+    stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] || exit 99\necho otelcol-contrib version {entry["version"]}\n')
     stub.chmod(0o755)
     archive = dest.parent / "otelcol.tar.gz"
     with (
@@ -76,9 +83,6 @@ def _offline_collector_bundle(source: Path, dest: Path) -> Path:
         info.mtime = 0
         with stub.open("rb") as content:
             tar.addfile(info, content)
-    manifest_path = dest / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    entry = manifest["owns"]["external_binaries"][1]
     entry["url"] = archive.as_uri()
     entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest_path.write_text(json.dumps(manifest))
@@ -587,6 +591,7 @@ def test_install_writes_only_declared_paths_and_standard_user_uv(tmp_path: Path)
     owned_prefixes += [entry["path"] for entry in manifest["owns"]["external_binaries"]]
     owned_prefixes.append("home/user/.local/bin/uv")
     owned_prefixes.append("var/log/journal")  # mkdir'd directly, not chowned/tracked as state
+    owned_prefixes.append("var/tmp")  # Shared scratch space is not a bundle-owned state directory.
 
     root = tmp_path / "root"
     root.mkdir()
@@ -1770,17 +1775,20 @@ def test_install_records_offline_identity_relocate_unit_enable(installed_root: t
     assert _run_install(root, accounts, None, command="verify").returncode == 0
 
 
-@pytest.mark.parametrize("installed_version", [None, "0.165.0", "0.166.0", "0.167.0"])
+@pytest.mark.parametrize("installed_version", [None, "0.165.0", "pinned", "999.0.0"])
 def test_collector_installs_only_when_version_differs(tmp_path: Path, installed_version: str | None) -> None:
     bundle = _offline_collector_bundle(PLATFORM_DIR, tmp_path / "bundle")
     archive = tmp_path / "otelcol.tar.gz"
+    version = _collector_entry(json.loads((bundle / "manifest.json").read_text()))["version"]
+    if installed_version == "pinned":
+        installed_version = version
     root = tmp_path / "root"
     dest = root / "usr/local/bin/otelcol-contrib"
     if installed_version:
         dest.parent.mkdir(parents=True)
         dest.write_text(f"#!/bin/sh\necho otelcol-contrib version {installed_version}\n")
         dest.chmod(0o755)
-    if installed_version == "0.166.0":
+    if installed_version == version:
         archive.unlink()
     result = _run_install(
         root,
@@ -1790,7 +1798,7 @@ def test_collector_installs_only_when_version_differs(tmp_path: Path, installed_
         extra_env={"PALMIMO_OTELCOL_SOURCE": str(archive)},
     )
     assert result.returncode == 0, result.stderr
-    assert subprocess.check_output([str(dest), "--version"], text=True).strip() == "otelcol-contrib version 0.166.0"
+    assert subprocess.check_output([str(dest), "--version"], text=True).strip() == f"otelcol-contrib version {version}"
     assert not (root / "home/user/.local/bin/otelcol-contrib").exists()
 
 
@@ -1807,7 +1815,7 @@ def test_collector_rejects_invalid_archive_without_replacing_binary(tmp_path: Pa
             tar.add(stub, arcname="otelcol-contrib")
         manifest_path = bundle / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["owns"]["external_binaries"][1]["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        _collector_entry(manifest)["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest_path.write_text(json.dumps(manifest))
     root = tmp_path / "root"
     dest = root / "usr/local/bin/otelcol-contrib"
@@ -1826,10 +1834,13 @@ def test_collector_rejects_invalid_archive_without_replacing_binary(tmp_path: Pa
     assert dest.read_text() == original
 
 
-@pytest.mark.parametrize("version", ["0.165.0", "unreadable"])
+@pytest.mark.parametrize("version", ["0.165.0", "unreadable", "non-utf8", "timeout"])
 def test_verify_reports_collector_version_drift(installed_root: tuple[Path, Path, Path], version: str) -> None:
     root, accounts, _ = installed_root
-    (root / "usr/local/bin/otelcol-contrib").write_text(f"#!/bin/sh\necho otelcol-contrib version {version}\n")
+    body = {"non-utf8": "printf '\\377'", "timeout": "exec sleep 20"}.get(
+        version, f"echo otelcol-contrib version {version}"
+    )
+    (root / "usr/local/bin/otelcol-contrib").write_text(f"#!/bin/sh\n{body}\n")
     result = _run_install(root, accounts, None, command="verify")
     assert result.returncode == 1
     diffs = [json.loads(line) for line in result.stdout.splitlines()]
@@ -1862,22 +1873,33 @@ def test_verify_reports_collector_account_drift(installed_root: tuple[Path, Path
     assert any(d["kind"] == kind and d["path"] == name for d in diffs)
 
 
-@pytest.mark.parametrize("portal_config", [False, True])
-def test_collector_launcher_selects_config(tmp_path: Path, portal_config: bool) -> None:
+@pytest.mark.parametrize(
+    "portal_config",
+    [
+        "absent",
+        "valid",
+        "invalid",
+        pytest.param("unreadable", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0000")),
+    ],
+)
+def test_collector_launcher_selects_config(tmp_path: Path, portal_config: str) -> None:
     script = (PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch").read_text()
     for prefix in ("/usr/lib/palmimo", "/var/lib/palmimo", "/usr/local/bin"):
         script = script.replace(prefix, str(tmp_path) + prefix)
     config = tmp_path / "var/lib/palmimo/otelcol/config.yaml"
-    if portal_config:
+    if portal_config != "absent":
         config.parent.mkdir(parents=True)
         config.write_text("portal configuration")
+        if portal_config == "unreadable":
+            config.chmod(0o000)
     binary = tmp_path / "usr/local/bin/otelcol-contrib"
     binary.parent.mkdir(parents=True)
-    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    validation_status = 1 if portal_config == "invalid" else 0
+    binary.write_text(f'#!/bin/sh\nif [ "$1" = validate ]; then exit {validation_status}; fi\nprintf "%s\\n" "$@"\n')
     binary.chmod(0o755)
     result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    expected = config if portal_config else tmp_path / "usr/lib/palmimo/otelcol/config.yaml"
+    expected = config if portal_config == "valid" else tmp_path / "usr/lib/palmimo/otelcol/config.yaml"
     assert result.stdout.strip() == f"--config={expected}"
 
 
@@ -1888,7 +1910,49 @@ def test_collector_install_enables_unit_and_preserves_portal_config(installed_ro
     assert _run_install(root, accounts, uv_source).returncode == 0
     assert config.read_text() == "Portal generated configuration"
     result = _run_install(root, accounts, None, command="verify")
-    assert result.returncode in (0, 1), result.stderr
-    diffs = [json.loads(line) for line in result.stdout.splitlines()]
-    assert not any(d["path"].startswith("var/lib/palmimo/otelcol") for d in diffs)
+    assert result.returncode == 0, result.stdout + result.stderr
     assert f"systemctl --root={root} enable palmimo-otelcol.service" in accounts.read_text().splitlines()
+
+
+def test_collector_download_failure_does_not_install_or_enable_unit(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    accounts = tmp_path / "accounts"
+    result = _run_install(
+        root,
+        accounts,
+        _stub_uv(tmp_path),
+        extra_env={"PALMIMO_OTELCOL_SOURCE": str(tmp_path / "missing-archive")},
+    )
+    assert result.returncode != 0
+    assert not (root / "etc/systemd/system/palmimo-otelcol.service").exists()
+    assert not (root / "etc/polkit-1/rules.d/64-palmimo-portal-otelcol.rules").exists()
+    assert not any("enable palmimo-otelcol.service" in line for line in accounts.read_text().splitlines())
+
+
+def test_collector_write_failure_preserves_existing_binary(tmp_path: Path) -> None:
+    bundle = _offline_collector_bundle(PLATFORM_DIR, tmp_path / "bundle")
+    root = tmp_path / "root"
+    dest = root / "usr/local/bin/otelcol-contrib"
+    dest.parent.mkdir(parents=True)
+    original = "#!/bin/sh\necho otelcol-contrib version 0.0.0\n"
+    dest.write_text(original)
+    dest.chmod(0o755)
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    failing_install = stubs / "install"
+    failing_install.write_text(
+        '#!/bin/sh\nfor destination in "$@"; do :; done\nprintf partial > "$destination"\nexit 1\n'
+    )
+    failing_install.chmod(0o755)
+    result = _run_install(
+        root,
+        tmp_path / "accounts",
+        _stub_uv(tmp_path),
+        installer=bundle / "install.sh",
+        extra_env={
+            "PALMIMO_OTELCOL_SOURCE": str(tmp_path / "otelcol.tar.gz"),
+            "PATH": f"{stubs}:/usr/bin:/bin:/usr/local/bin",
+        },
+    )
+    assert result.returncode != 0
+    assert dest.read_text() == original

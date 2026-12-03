@@ -165,10 +165,12 @@ def _check_external_binaries(manifest: dict, root: Path, fake_lines: set[str] | 
         diffs.extend(_check_owner_group(rel, dst, entry, fake_lines))
         if dst.name == "otelcol-contrib":
             try:
-                result = subprocess.run([str(dst), "--version"], capture_output=True, text=True)
+                result = subprocess.run(
+                    [str(dst), "--version"], capture_output=True, text=True, errors="replace", timeout=10
+                )
                 match = re.fullmatch(r"otelcol-contrib version ([0-9]+\.[0-9]+\.[0-9]+)\n?", result.stdout)
                 actual = match[1] if match and result.returncode == 0 else None
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 actual = None
             if actual != entry["version"]:
                 diffs.append(_diff("version", rel, expected=entry["version"], actual=actual))

@@ -440,11 +440,15 @@ uv_version() {
   printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
-install_external_binary() {
+install_external_binary() (
   local source="$1" dest="$2" mode="$3" owner="$4" group="$5"
+  local staging
+  # uv invokes this in an OR-list, which disables Bash's implicit errexit.
+  trap '[ -z "${staging:-}" ] || rm -f "$staging"' EXIT
   if [ -n "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
     mkdir -p "$(dirname "$dest")"
-    install -m "$mode" "$source" "$dest"
+    staging="$(mktemp "${dest}.XXXXXX")"
+    install -m "$mode" "$source" "$staging" || exit $?
   else
     local uid gid
     uid="$(target_uid "$owner")"
@@ -457,9 +461,11 @@ install_external_binary() {
     else
       mkdir -p "$(dirname "$dest")"
     fi
-    install -m "$mode" -o "$uid" -g "$gid" "$source" "$dest"
+    staging="$(mktemp "${dest}.XXXXXX")"
+    install -m "$mode" -o "$uid" -g "$gid" "$source" "$staging" || exit $?
   fi
-}
+  mv -f "$staging" "$dest"
+)
 
 install_uv() (
   local row path mode owner group version url sha
@@ -483,11 +489,12 @@ install_uv() (
   fi
 
   local tmp source="${PALMIMO_UV_SOURCE:-}"
-  tmp="$(mktemp -d)"
+  mkdir -p "${ROOT%/}/var/tmp"
+  tmp="$(mktemp -d -p "${ROOT%/}/var/tmp")"
   trap 'rm -rf "$tmp"' EXIT
   if [ "$update_system" = 1 ] || [ "$update_home" = 1 ]; then
     if [ -z "$source" ]; then
-      curl -fLsS "$url" -o "$tmp/uv.tar.gz"
+      curl -fLsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$url" -o "$tmp/uv.tar.gz"
       python3 - "$tmp/uv.tar.gz" "$sha" <<'PYEOF'
 import hashlib
 import sys
@@ -528,13 +535,14 @@ install_otelcol() (
   IFS=$'\t' read -r path mode owner group version url sha <<< "$row"
   local dest="${ROOT%/}/${path}" tmp archive source
   if [ "$(otelcol_version "$dest")" != "$version" ]; then
-    tmp="$(mktemp -d)"
+    mkdir -p "${ROOT%/}/var/tmp"
+    tmp="$(mktemp -d -p "${ROOT%/}/var/tmp")"
     trap 'rm -rf "$tmp"' EXIT
     archive="$tmp/otelcol.tar.gz"
     if [ -n "${PALMIMO_OTELCOL_SOURCE:-}" ]; then
       cp "$PALMIMO_OTELCOL_SOURCE" "$archive"
     else
-      curl -fLsS "$url" -o "$archive"
+      curl -fLsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$url" -o "$archive"
     fi
     python3 - "$archive" "$sha" <<'PYEOF'
 import hashlib
@@ -634,6 +642,7 @@ do_install() {
   install_apt_packages
   patch_comitup
 
+  install_otelcol
   install_owned_files
   enable_display_firmware
   enable_identity_relocate
@@ -642,7 +651,6 @@ do_install() {
   install_state_directories
   mkdir -p "${ROOT%/}/var/log/journal"
   install_uv
-  install_otelcol
   upgrade_uv_python
   upgrade_apt_packages
   install_bundle_cache

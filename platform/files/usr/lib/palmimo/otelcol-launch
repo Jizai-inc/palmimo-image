@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 config=/usr/lib/palmimo/otelcol/config.yaml
-if [ -f /var/lib/palmimo/otelcol/config.yaml ]; then
-    config=/var/lib/palmimo/otelcol/config.yaml
+portal_config=/var/lib/palmimo/otelcol/config.yaml
+if [ ! -r "$portal_config" ]; then
+    echo "otelcol-launch: Portal configuration is missing or not readable; using default" >&2
+elif /usr/local/bin/otelcol-contrib validate --config="$portal_config" >/dev/null 2>&1; then
+    config="$portal_config"
+else
+    echo "otelcol-launch: Portal configuration is invalid; using default" >&2
 fi
 exec /usr/local/bin/otelcol-contrib --config="$config"

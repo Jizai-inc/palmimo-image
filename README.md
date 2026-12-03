@@ -417,17 +417,30 @@ Platform 11 installs and enables `palmimo-otelcol.service` on new images and
 existing devices. The pinned `otelcol-contrib` 0.166.0 accepts OTLP/HTTP
 (including JSON) at `127.0.0.1:4318`; health checks listen on `127.0.0.1:13133`.
 By default it only records app-supplied traces, logs and metrics as JSON Lines
-in `/var/log/palmimo/telemetry/`. It does not collect host metrics or export
-to a remote service. Each signal rotates at 32 MB with eight backups and
+in `/var/log/palmimo/telemetry/`. It does not collect host metrics (CPU, memory,
+etc.); it adds identifiers such as `host.name` and does not export to a remote
+service. Each signal rotates at 32 MB with eight backups and
 14-day retention (about 0.9 GB total). CPU is capped at 25%, with memory
 pressure at 256 MiB and a hard limit of 320 MiB.
 
 The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
-`/var/lib/palmimo/otelcol/config.yaml` instead; the launcher prefers that file,
-and platform updates and verification leave its contents alone. Portal's `user`
+`/var/lib/palmimo/otelcol/config.yaml` instead. The launcher uses that file only
+when readable and validated, otherwise falling back to the default. Platform
+updates and verification leave its contents alone. Portal's `user`
 account can read the telemetry through the dedicated `palmimo-otelcol` group
 and can start, stop, restart or reset-failed only this Collector unit through
 its Collector polkit rule. Portal configuration generation is separate work.
+Portal must write its configuration with group read permission (0640 or broader)
+so the setgid directory's inherited `palmimo-otelcol` group can read it.
+Portal is granted only start, stop, restart and reset-failed; each platform install
+enables and restarts Collector, so persistent stopping needs a separate Portal design.
+Verification does not check whether Collector is running; use the health check
+at `127.0.0.1:13133`.
+
+RC device checks: confirm `memory` is present in
+`/sys/fs/cgroup/cgroup.controllers`, and record idle `MemoryCurrent` with
+`systemctl show palmimo-otelcol.service -p MemoryCurrent`. The Go runtime uses
+`GOMEMLIMIT=200MiB`; memory cgroup availability on the Pi remains unconfirmed.
 
 ### Upgrading Collector
 
@@ -436,7 +449,7 @@ and the amd64 archive SHA-256 in `ci.yml`. Bump the platform version. Download
 both release archives and verify their SHA-256 against the upstream release
 checksums before running `--version` and `validate` with the new binaries.
 Download the arm64 `.tar.gz.sbom.json` release asset and compare its SHA-256
-with the release checksum before replacing both copies under
+with the release checksum before replacing both `sbom.spdx.json` copies under
 `platform/files/usr/share/doc/palmimo-otelcol/` and
 `files/boot/firmware/licenses/otelcol/`. Check its SPDX version, package list
 and license declarations, and update the LICENSE from the matching contrib
