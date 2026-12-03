@@ -132,13 +132,13 @@ jobs:
 
           path = pathlib.Path("platform/manifest.json")
           manifest = json.loads(path.read_text())
-          entry = next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-contrib")
-          stub = pathlib.Path("/tmp/stub-bin/otelcol-contrib")
-          stub.write_text(f"#!/bin/sh\necho otelcol-contrib version {entry['version']}\n")
+          entry = next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-k8s")
+          stub = pathlib.Path("/tmp/stub-bin/otelcol-k8s")
+          stub.write_text(f"#!/bin/sh\necho otelcol-k8s version {entry['version']}\n")
           stub.chmod(0o755)
           archive = pathlib.Path("/tmp/stub-bin/otelcol.tar.gz")
           with tarfile.open(archive, "w:gz") as tar:
-              tar.add(stub, arcname="otelcol-contrib")
+              tar.add(stub, arcname="otelcol-k8s")
           entry["url"] = archive.as_uri()
           entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
           path.write_text(json.dumps(manifest))
@@ -217,9 +217,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import json; m=json.load(open("platform/manifest.json")); print(next(e["version"] for e in m["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-contrib"))')"
-          archive="otelcol-contrib_${version}_linux_amd64.tar.gz"
+          version="$(python3 -c 'import json; m=json.load(open("platform/manifest.json")); print(next(e["version"] for e in m["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-k8s"))')"
+          archive="otelcol-k8s_${version}_linux_amd64.tar.gz"
           curl -fLsS "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${version}/${archive}" -o "$RUNNER_TEMP/$archive"
-          echo "928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391  $RUNNER_TEMP/$archive" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" otelcol-contrib
-          "$RUNNER_TEMP/otelcol-contrib" validate --config=platform/files/usr/lib/palmimo/otelcol/config.yaml
+          echo "e07a857b3e6db1d08c909741e28db7f2e3e0657736e30c67e31432d8d535f508  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" otelcol-k8s
+          "$RUNNER_TEMP/otelcol-k8s" validate --config=platform/files/usr/lib/palmimo/otelcol/config.yaml

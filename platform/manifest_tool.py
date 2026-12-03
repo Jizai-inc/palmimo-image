@@ -84,7 +84,7 @@ def cmd_repair_root_owned(manifest: dict) -> None:
 COMMANDS = {
     "version": cmd_version,
     "uv": lambda m: cmd_binary(m, "usr/local/bin/uv"),
-    "otelcol": lambda m: cmd_binary(m, "usr/local/bin/otelcol-contrib"),
+    "otelcol": lambda m: cmd_binary(m, "usr/local/bin/otelcol-k8s"),
     "accounts": cmd_accounts,
     "files": cmd_files,
     "managed-directories": cmd_managed_directories,

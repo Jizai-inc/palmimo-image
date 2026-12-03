@@ -1,4 +1,6 @@
-# Go modules allowed to have no nonempty root LICENSE, LICENCE or COPYING file.
+# Go modules whose license is supplied separately; listed modules are not downloaded.
 # One module@version per line, followed by # and a reviewed reason.
 # Blank lines and full-line comments are ignored, as in oss-copyright-missing-allow.txt.
 # Unlisted missing license texts fail tools/generate_otelcol_notices.py.
+
+github.com/open-telemetry/opentelemetry-collector-releases/k8s@v0.0.0-20261124195715-d104c3ca0d40 # Main module generated during the distribution build; its license is the bundled LICENSE.

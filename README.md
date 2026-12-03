@@ -414,7 +414,7 @@ checks the unit file, not whether the unit is enabled.
 ### OpenTelemetry Collector
 
 Platform 11 installs and enables `palmimo-otelcol.service` on new images and
-existing devices. The pinned `otelcol-contrib` 0.166.0 accepts OTLP/HTTP
+existing devices. The pinned `otelcol-k8s` 0.166.0 accepts OTLP/HTTP
 (including JSON) at `127.0.0.1:4318`; health checks listen on `127.0.0.1:13133`.
 By default it only records app-supplied traces, logs and metrics as JSON Lines
 in `/var/log/palmimo/telemetry/`. It does not collect host metrics (CPU, memory,
@@ -447,17 +447,18 @@ RC device checks: confirm `memory` is present in
 
 ### Upgrading Collector
 
-Update the Collector version, arm64 archive SHA-256 and URL in the manifest,
-and the amd64 archive SHA-256 in `ci.yml`. Bump the platform version. Download
+Update the `otelcol-k8s` version, arm64 archive SHA-256 and URL in the manifest,
+and its amd64 archive SHA-256 in `ci.yml`. Bump the platform version. Download
 both release archives and verify their SHA-256 against the upstream release
 checksums before running `--version` and `validate` with the new binaries.
 Download the arm64 `.tar.gz.sbom.json` release asset and compare its SHA-256
 with the release checksum before replacing both `sbom.spdx.json` copies under
 `platform/files/usr/share/doc/palmimo-otelcol/` and
 `files/boot/firmware/licenses/otelcol/`. Check its SPDX version, package list
-and license declarations, and update the LICENSE from the matching contrib
-tag. For 0.166.0 the SPDX 2.3 SBOM lists 1096 packages and its SHA-256 is
-`c91575fe4e6512fc6f5ab326a55143b86bd75b42937ce20768cbe600f1997014`.
+and license declarations, and update the LICENSE from the matching
+`opentelemetry-collector-releases` tag. For 0.166.0 the SPDX 2.3 SBOM lists
+527 packages and its SHA-256 is
+`589078e3c16b3bb5818b5d88262d325376090703b242610449fb00ac5037c905`.
 Regenerate `THIRD_PARTY_NOTICES.txt` with Go installed and network access:
 
 ```bash
@@ -470,9 +471,12 @@ cp platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt \
 
 Go downloads and verifies each module using the caller's environment. The tool
 collects root license files, groups byte-identical texts, and preserves each
-module's NOTICE and PATENTS files. Missing license texts fail generation unless
-`oss-otelcol-license-missing-allow.txt` lists the exact `module@version` with a
-reviewed reason after `#`; parent and nested directories are not searched.
+module's NOTICE and PATENTS files. Modules listed in
+`oss-otelcol-license-missing-allow.txt` as exact `module@version` entries with
+reviewed reasons after `#` are not downloaded; their reasons are included as
+license text exceptions. The distribution's generated main module is covered by
+the bundled LICENSE. Unlisted download failures or missing license texts fail
+generation; parent and nested directories are not searched.
 Review the generated file and both copies before shipping. The inventory contract
 test checks both copies against the SBOM, and skips with `生成待ち` until notices
 are present. The header records the source SBOM's byte-level SHA-256, so changing

@@ -525,7 +525,7 @@ PYEOF
 otelcol_version() {
   local output
   output="$("$1" --version 2>/dev/null)" || return 0
-  [[ "$output" =~ ^otelcol-contrib\ version\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 0
+  [[ "$output" =~ ^otelcol-k8s\ version\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 0
   printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
@@ -552,8 +552,8 @@ from pathlib import Path
 if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != sys.argv[2]:
     sys.exit("otelcol archive sha256 mismatch")
 PYEOF
-    tar -xzf "$archive" -C "$tmp" otelcol-contrib
-    source="$tmp/otelcol-contrib"
+    tar -xzf "$archive" -C "$tmp" otelcol-k8s
+    source="$tmp/otelcol-k8s"
     [ "$(otelcol_version "$source")" = "$version" ] || {
       echo "install.sh: otelcol source does not match manifest version" >&2
       exit 1

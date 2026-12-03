@@ -32,13 +32,13 @@ def _load_module() -> ModuleType:
 notices = _load_module()
 
 
-def _sbom(path: Path, modules: list[str]) -> Path:
+def _sbom(path: Path, modules: list[str], distribution: str = "otelcol-k8s") -> Path:
     packages: list[dict] = [
         {"externalRefs": [{"referenceType": "purl", "referenceLocator": f"pkg:golang/{module.replace('+', '%2B')}"}]}
         for module in modules
     ]
-    packages.append({"name": "otelcol-contrib_1.2.3_linux_arm64.tar.gz"})
-    path.write_text(json.dumps({"name": "otelcol-contrib_1.2.3_linux_arm64.tar.gz", "packages": packages}))
+    packages.append({"name": f"{distribution}_1.2.3_linux_arm64.tar.gz"})
+    path.write_text(json.dumps({"name": f"{distribution}_1.2.3_linux_arm64.tar.gz", "packages": packages}))
     return path
 
 
@@ -149,3 +149,53 @@ def test_shipped_notice_modules_match_sbom() -> None:
         inventory = path.read_bytes().split(b"Module inventory\n", 1)[1].split(b"\n\n", 1)[0]
         actual = {module.decode() for module in re.findall(rb"^Module: (.+)$", inventory, flags=re.MULTILINE)}
         assert actual == expected
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_download_exceptions_require_an_explicit_allow_entry(tmp_path: Path, allowed: bool) -> None:
+    module = "example.org/generated-main@v1.0.0"
+    source = _sbom(tmp_path / "sbom.json", [module])
+    allow = tmp_path / "allow.txt"
+    reason = "Build-generated module covered by the bundled LICENSE"
+    allow.write_text(f"{module} # {reason}\n" if allowed else "")
+    calls = []
+
+    def download(name: str) -> Path:
+        calls.append(name)
+        raise ValueError("Module cannot be downloaded")
+
+    out = tmp_path / "notices.txt"
+    out.write_bytes(b"Previous notices\n")
+    result = notices.main(["--sbom", str(source), "--out", str(out), "--allow-file", str(allow)], download=download)
+    assert result == (0 if allowed else 1)
+    assert calls == ([] if allowed else [module])
+    if allowed:
+        assert f"License text exception: {module}\n{reason}\n" in out.read_text()
+    else:
+        assert out.read_bytes() == b"Previous notices\n"
+
+
+@pytest.mark.parametrize("distribution", ["otelcol-k8s", "otelcol-custom"])
+def test_notice_header_identifies_sbom_distribution_and_version(tmp_path: Path, distribution: str) -> None:
+    module = "example.org/a@v1.0.0"
+    source = _sbom(tmp_path / "sbom.json", [module], distribution)
+    directory = _module(tmp_path / "a", {"LICENSE": b"License body\n"})
+    out = tmp_path / "notices.txt"
+    result = notices.main(["--sbom", str(source), "--out", str(out)], download={module: directory}.__getitem__)
+    assert result == 0
+    assert out.read_text().splitlines()[0] == f"Third-party notices for {distribution} 1.2.3"
+
+
+def test_the_standard_library_is_fetched_as_its_toolchain_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested: list[str] = []
+
+    def fake_run(argv: list[str], **_: object) -> object:
+        requested.append(argv[-1])
+        return type("Result", (), {"stdout": json.dumps({"Dir": str(tmp_path)})})()
+
+    monkeypatch.setattr(notices.subprocess, "run", fake_run)
+    notices.download_module("stdlib@1.27.4")
+    notices.download_module("example.com/a@v1.0.0")
+    assert requested == ["golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64", "example.com/a@v1.0.0"]

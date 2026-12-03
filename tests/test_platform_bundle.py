@@ -63,7 +63,7 @@ def _stub_uv(tmp_path: Path, version: str | None = None) -> Path:
 
 
 def _collector_entry(manifest: dict) -> dict:
-    return next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-contrib")
+    return next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-k8s")
 
 
 def _offline_collector_bundle(source: Path, dest: Path) -> Path:
@@ -72,14 +72,14 @@ def _offline_collector_bundle(source: Path, dest: Path) -> Path:
     manifest = json.loads(manifest_path.read_text())
     entry = _collector_entry(manifest)
     stub = dest.parent / "fake-otelcol"
-    stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] || exit 99\necho otelcol-contrib version {entry["version"]}\n')
+    stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] || exit 99\necho otelcol-k8s version {entry["version"]}\n')
     stub.chmod(0o755)
     archive = dest.parent / "otelcol.tar.gz"
     with (
         gzip.GzipFile(filename=str(archive), mode="wb", mtime=0) as compressed,
         tarfile.open(fileobj=compressed, mode="w") as tar,
     ):
-        info = tar.gettarinfo(stub, arcname="otelcol-contrib")
+        info = tar.gettarinfo(stub, arcname="otelcol-k8s")
         info.mtime = 0
         with stub.open("rb") as content:
             tar.addfile(info, content)
@@ -1783,10 +1783,10 @@ def test_collector_installs_only_when_version_differs(tmp_path: Path, installed_
     if installed_version == "pinned":
         installed_version = version
     root = tmp_path / "root"
-    dest = root / "usr/local/bin/otelcol-contrib"
+    dest = root / "usr/local/bin/otelcol-k8s"
     if installed_version:
         dest.parent.mkdir(parents=True)
-        dest.write_text(f"#!/bin/sh\necho otelcol-contrib version {installed_version}\n")
+        dest.write_text(f"#!/bin/sh\necho otelcol-k8s version {installed_version}\n")
         dest.chmod(0o755)
     if installed_version == version:
         archive.unlink()
@@ -1798,8 +1798,8 @@ def test_collector_installs_only_when_version_differs(tmp_path: Path, installed_
         extra_env={"PALMIMO_OTELCOL_SOURCE": str(archive)},
     )
     assert result.returncode == 0, result.stderr
-    assert subprocess.check_output([str(dest), "--version"], text=True).strip() == f"otelcol-contrib version {version}"
-    assert not (root / "home/user/.local/bin/otelcol-contrib").exists()
+    assert subprocess.check_output([str(dest), "--version"], text=True).strip() == f"otelcol-k8s version {version}"
+    assert not (root / "home/user/.local/bin/otelcol-k8s").exists()
 
 
 @pytest.mark.parametrize("failure", ["checksum", "version"])
@@ -1810,17 +1810,17 @@ def test_collector_rejects_invalid_archive_without_replacing_binary(tmp_path: Pa
         archive.write_bytes(b"corrupt archive")
     else:
         stub = tmp_path / "fake-otelcol"
-        stub.write_text("#!/bin/sh\necho otelcol-contrib version 0.165.0\n")
+        stub.write_text("#!/bin/sh\necho otelcol-k8s version 0.165.0\n")
         with tarfile.open(archive, "w:gz") as tar:
-            tar.add(stub, arcname="otelcol-contrib")
+            tar.add(stub, arcname="otelcol-k8s")
         manifest_path = bundle / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
         _collector_entry(manifest)["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest_path.write_text(json.dumps(manifest))
     root = tmp_path / "root"
-    dest = root / "usr/local/bin/otelcol-contrib"
+    dest = root / "usr/local/bin/otelcol-k8s"
     dest.parent.mkdir(parents=True)
-    original = "#!/bin/sh\necho otelcol-contrib version 0.164.0\n"
+    original = "#!/bin/sh\necho otelcol-k8s version 0.164.0\n"
     dest.write_text(original)
     dest.chmod(0o755)
     result = _run_install(
@@ -1838,13 +1838,13 @@ def test_collector_rejects_invalid_archive_without_replacing_binary(tmp_path: Pa
 def test_verify_reports_collector_version_drift(installed_root: tuple[Path, Path, Path], version: str) -> None:
     root, accounts, _ = installed_root
     body = {"non-utf8": "printf '\\377'", "timeout": "exec sleep 20"}.get(
-        version, f"echo otelcol-contrib version {version}"
+        version, f"echo otelcol-k8s version {version}"
     )
-    (root / "usr/local/bin/otelcol-contrib").write_text(f"#!/bin/sh\n{body}\n")
+    (root / "usr/local/bin/otelcol-k8s").write_text(f"#!/bin/sh\n{body}\n")
     result = _run_install(root, accounts, None, command="verify")
     assert result.returncode == 1
     diffs = [json.loads(line) for line in result.stdout.splitlines()]
-    assert any(d["kind"] == "version" and d["path"] == "usr/local/bin/otelcol-contrib" for d in diffs)
+    assert any(d["kind"] == "version" and d["path"] == "usr/local/bin/otelcol-k8s" for d in diffs)
 
 
 @pytest.mark.parametrize("drift", ["user", "group", "membership", "primary"])
@@ -1892,7 +1892,7 @@ def test_collector_launcher_selects_config(tmp_path: Path, portal_config: str) -
         config.write_text("portal configuration")
         if portal_config == "unreadable":
             config.chmod(0o000)
-    binary = tmp_path / "usr/local/bin/otelcol-contrib"
+    binary = tmp_path / "usr/local/bin/otelcol-k8s"
     binary.parent.mkdir(parents=True)
     validation_status = 1 if portal_config == "invalid" else 0
     binary.write_text(f'#!/bin/sh\nif [ "$1" = validate ]; then exit {validation_status}; fi\nprintf "%s\\n" "$@"\n')
@@ -1932,9 +1932,9 @@ def test_collector_download_failure_does_not_install_or_enable_unit(tmp_path: Pa
 def test_collector_write_failure_preserves_existing_binary(tmp_path: Path) -> None:
     bundle = _offline_collector_bundle(PLATFORM_DIR, tmp_path / "bundle")
     root = tmp_path / "root"
-    dest = root / "usr/local/bin/otelcol-contrib"
+    dest = root / "usr/local/bin/otelcol-k8s"
     dest.parent.mkdir(parents=True)
-    original = "#!/bin/sh\necho otelcol-contrib version 0.0.0\n"
+    original = "#!/bin/sh\necho otelcol-k8s version 0.0.0\n"
     dest.write_text(original)
     dest.chmod(0o755)
     stubs = tmp_path / "stubs"

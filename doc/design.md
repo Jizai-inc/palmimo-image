@@ -783,7 +783,12 @@ verify はパッケージの版のずれを起動を止める差分として扱�
 
 ### OpenTelemetry Collector（platform 11）
 
-基盤バンドルは `otelcol-contrib` 0.166.0 と `palmimo-otelcol.service` を配り、
+`otelcol-k8s` は、GPL のモジュールを含まない上流公式ディストリビューションとして
+選んでいる。`otelcol-contrib` 0.166.0 は GPL-2.0-only のコードを含むモジュールが
+あるため採用しない。k8s には systemd receiver が無いが、既定設定では使っていない。
+必要な OTLP 受信・file 出力・health check・processor は含まれている。
+
+基盤バンドルは `otelcol-k8s` 0.166.0 と `palmimo-otelcol.service` を配り、
 新規イメージと既存機の更新の両方で enable する。稼働中の systemd では
 `daemon-reload` 後に `restart --no-block` で反映する。
 専用の system user と主グループは `palmimo-otelcol`。Portal の `user` は

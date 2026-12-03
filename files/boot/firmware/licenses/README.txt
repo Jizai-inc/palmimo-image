@@ -56,9 +56,9 @@ OpenTelemetry Collector
 ----------------------
 
   otelcol/
-      LICENSE is the Apache-2.0 license for otelcol-contrib 0.166.0.
+      LICENSE is the Apache-2.0 license for otelcol-k8s 0.166.0.
       sbom.spdx.json is the upstream
-      SPDX 2.3 SBOM listing 1096 packages and their dependency licenses.
+      SPDX 2.3 SBOM listing 527 packages and their dependency licenses.
       THIRD_PARTY_NOTICES.txt contains dependency license texts grouped by
       identical content, with each module's NOTICE and PATENTS files retained.
       Sources for MPL-2.0 dependencies are available from their upstream

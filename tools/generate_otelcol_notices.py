@@ -24,7 +24,12 @@ NOTICE_FILE = re.compile(r"^(NOTICE|PATENTS)", re.IGNORECASE)
 
 
 def download_module(module: str) -> Path:
-    result = subprocess.run(["go", "mod", "download", "-json", module], check=True, capture_output=True, text=True)
+    name, _, version = module.rpartition("@")
+    # SPDX lists the Go standard library as stdlib@<go version>. It is not a module, but
+    # the toolchain module for that Go release holds the same tree, LICENSE included, and
+    # `go mod download` verifies it like any other module.
+    source = f"golang.org/toolchain@v0.0.1-go{version}.linux-amd64" if name == "stdlib" else module
+    result = subprocess.run(["go", "mod", "download", "-json", source], check=True, capture_output=True, text=True)
     response = json.loads(result.stdout)
     if response.get("Error"):
         raise ValueError(f"{module}: {response['Error']}")
@@ -82,6 +87,9 @@ def generate_notices(
     notices: list[tuple[str, str, bytes]] = []
     missing = []
     for module in modules:
+        if module in allowed:
+            missing.append(module)
+            continue
         directory = download(module)
         has_license = False
         for path in sorted(directory.iterdir(), key=lambda p: (p.name.casefold(), p.name)):
@@ -101,11 +109,11 @@ def generate_notices(
         raise ValueError("Missing license text (not allowed):\n" + "\n".join(unallowed))
 
     artifact = sbom["name"]
-    match = re.search(r"otelcol-contrib_([^_]+)_", artifact)
+    match = re.fullmatch(r"([^_]+)_([^_]+)_.+\.tar\.gz", artifact)
     if not match:
-        raise ValueError(f"Cannot determine Collector version from SPDX name: {artifact}")
+        raise ValueError(f"Cannot determine Collector distribution and version from SPDX name: {artifact}")
     header = [
-        f"Third-party notices for otelcol-contrib {match[1]}",
+        f"Third-party notices for {match[1]} {match[2]}",
         f"SBOM SHA256: {hashlib.sha256(source).hexdigest()}",
         "Generate: uv run tools/generate_otelcol_notices.py --sbom <sbom.spdx.json> --out <THIRD_PARTY_NOTICES.txt>",
         "",

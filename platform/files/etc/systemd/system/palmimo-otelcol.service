@@ -1,7 +1,7 @@
 [Unit]
 Description=Palmimo OpenTelemetry Collector
 After=network.target
-ConditionPathExists=/usr/local/bin/otelcol-contrib
+ConditionPathExists=/usr/local/bin/otelcol-k8s
 
 [Service]
 User=palmimo-otelcol
