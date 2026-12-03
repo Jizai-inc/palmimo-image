@@ -797,6 +797,10 @@ verify はパッケージの版のずれを起動を止める差分として扱�
 合計の目安は約 0.9 GB。CPUQuota は 25%、Nice は 10、MemoryHigh は 256 MiB、
 MemoryMax は 320 MiB。memory_limiter は各パイプラインの先頭で 96 MiB、
 spike 24 MiB、1 秒間隔とし、resourcedetection と 5 秒の batch が続く。
+MemoryHigh / MemoryMax には memory cgroup が必要なため、基盤の install は
+`/boot/firmware/cmdline.txt` があれば `cgroup_enable=memory` を末尾に追加する。
+既存の引数と末尾の改行を保持し、反映は次の再起動からとなる。
+verify はこのファイルの引数だけを確認し、稼働中の `/proc/cmdline` は確認しない。
 
 起動スクリプトは Portal が生成する `/var/lib/palmimo/otelcol/config.yaml`
 が読めて validate を通るときだけそれを使い、それ以外は理由を stderr に出して

@@ -1,0 +1,4 @@
+# Go modules allowed to have no nonempty root LICENSE, LICENCE or COPYING file.
+# One module@version per line, followed by # and a reviewed reason.
+# Blank lines and full-line comments are ignored, as in oss-copyright-missing-allow.txt.
+# Unlisted missing license texts fail tools/generate_otelcol_notices.py.

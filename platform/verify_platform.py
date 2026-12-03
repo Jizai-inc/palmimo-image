@@ -287,6 +287,14 @@ def _check_retired(manifest: dict, root: Path) -> list[dict]:
     return diffs
 
 
+def _check_kernel_cmdline(root: Path) -> list[dict]:
+    rel = "boot/firmware/cmdline.txt"
+    path = root / rel
+    if path.is_file() and b"cgroup_enable=memory" not in path.read_bytes().split():
+        return [_diff("kernel_cmdline", rel, expected="cgroup_enable=memory")]
+    return []
+
+
 def verify(manifest: dict, files_dir: Path, root: Path, fake_accounts_file: str | None) -> list[dict]:
     diffs: list[dict] = []
     fake_lines = _fake_account_lines(fake_accounts_file) if fake_accounts_file else None
@@ -299,6 +307,7 @@ def verify(manifest: dict, files_dir: Path, root: Path, fake_accounts_file: str 
     diffs.extend(_check_apt_packages(manifest, root, fake_lines))
     diffs.extend(_check_accounts(manifest, root, fake_accounts_file))
     diffs.extend(_check_retired(manifest, root))
+    diffs.extend(_check_kernel_cmdline(root))
     return diffs
 
 

@@ -421,7 +421,10 @@ in `/var/log/palmimo/telemetry/`. It does not collect host metrics (CPU, memory,
 etc.); it adds identifiers such as `host.name` and does not export to a remote
 service. Each signal rotates at 32 MB with eight backups and
 14-day retention (about 0.9 GB total). CPU is capped at 25%, with memory
-pressure at 256 MiB and a hard limit of 320 MiB.
+pressure at 256 MiB and a hard limit of 320 MiB. `MemoryHigh` and `MemoryMax`
+require the memory cgroup controller. Platform installation appends
+`cgroup_enable=memory` to `/boot/firmware/cmdline.txt` when that file exists;
+this takes effect on the next reboot.
 
 The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
 `/var/lib/palmimo/otelcol/config.yaml` instead. The launcher uses that file only
@@ -455,7 +458,27 @@ with the release checksum before replacing both `sbom.spdx.json` copies under
 and license declarations, and update the LICENSE from the matching contrib
 tag. For 0.166.0 the SPDX 2.3 SBOM lists 1096 packages and its SHA-256 is
 `c91575fe4e6512fc6f5ab326a55143b86bd75b42937ce20768cbe600f1997014`.
-The bundled license is Apache-2.0; dependency licenses are listed in the SBOM.
-Full dependency license texts will be bundled in a later version. Sources
-for MPL-2.0 dependencies are available from the upstream tags identified by
-the SBOM's package versions.
+Regenerate `THIRD_PARTY_NOTICES.txt` with Go installed and network access:
+
+```bash
+uv run tools/generate_otelcol_notices.py \
+  --sbom platform/files/usr/share/doc/palmimo-otelcol/sbom.spdx.json \
+  --out platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt
+cp platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt \
+  files/boot/firmware/licenses/otelcol/THIRD_PARTY_NOTICES.txt
+```
+
+Go downloads and verifies each module using the caller's environment. The tool
+collects root license files, groups byte-identical texts, and preserves each
+module's NOTICE and PATENTS files. Missing license texts fail generation unless
+`oss-otelcol-license-missing-allow.txt` lists the exact `module@version` with a
+reviewed reason after `#`; parent and nested directories are not searched.
+Review the generated file and both copies before shipping. The inventory contract
+test checks both copies against the SBOM, and skips with `生成待ち` until notices
+are present. The header records the source SBOM's byte-level SHA-256, so changing
+SBOM formatting or package order changes that checksum while notice order stays
+stable.
+
+The bundled license is Apache-2.0; dependency license texts and notices are in
+`THIRD_PARTY_NOTICES.txt`. Sources for MPL-2.0 dependencies are available from
+the upstream tags identified by the SBOM's package versions.

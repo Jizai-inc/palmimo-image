@@ -622,6 +622,40 @@ enable_otelcol() {
   fi
 }
 
+enable_memory_cgroup() {
+  local cmdline="${ROOT%/}/boot/firmware/cmdline.txt"
+  if [ ! -f "$cmdline" ]; then
+    log "skipped memory cgroup argument (cmdline.txt not found under ${ROOT})"
+    return 0
+  fi
+  python3 - "$cmdline" <<'PYEOF'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = path.read_bytes()
+if b"cgroup_enable=memory" in data.split():
+    sys.exit(0)
+ending = b"\r\n" if data.endswith(b"\r\n") else b"\n" if data.endswith(b"\n") else b""
+line = data[:-len(ending)] if ending else data
+if b"\n" in line or b"\r" in line:
+    sys.exit("cmdline.txt must contain a single kernel command line")
+fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".cmdline.")
+try:
+    with os.fdopen(fd, "wb") as output:
+        output.write(line + b" cgroup_enable=memory" + ending)
+        output.flush()
+        os.fchmod(output.fileno(), stat.S_IMODE(path.stat().st_mode))
+        os.fsync(output.fileno())
+    os.replace(temporary, path)
+finally:
+    Path(temporary).unlink(missing_ok=True)
+PYEOF
+}
+
 do_install() {
   local rows kind name primary groups group
   rows="$(python3 "${MANIFEST_TOOL}" "${MANIFEST}" accounts)"
@@ -656,6 +690,7 @@ do_install() {
   install_bundle_cache
   remove_retired_paths
   repair_root_owned_paths
+  enable_memory_cgroup
 
   # /run/systemd/system only exists under a running systemd instance -- a
   # chroot (pi-gen's ROOTFS_DIR, or `install --root /` run inside a chroot

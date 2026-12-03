@@ -1956,3 +1956,72 @@ def test_collector_write_failure_preserves_existing_binary(tmp_path: Path) -> No
     )
     assert result.returncode != 0
     assert dest.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "before,expected",
+    [
+        (None, None),
+        (
+            b"console=tty1 root=ROOTDEV  quiet\trootwait\n",
+            b"console=tty1 root=ROOTDEV  quiet\trootwait cgroup_enable=memory\n",
+        ),
+        (b"root=PARTUUID=1234-02 rootwait", b"root=PARTUUID=1234-02 rootwait cgroup_enable=memory"),
+        (b"root=ROOTDEV \t\n", b"root=ROOTDEV \t cgroup_enable=memory\n"),
+        (b"root=ROOTDEV\r\n", b"root=ROOTDEV cgroup_enable=memory\r\n"),
+        (b"cgroup_enable=memory root=ROOTDEV\n", b"cgroup_enable=memory root=ROOTDEV\n"),
+        (b"root=ROOTDEV\tcgroup_enable=memory", b"root=ROOTDEV\tcgroup_enable=memory"),
+        (b"cgroup_enable=memory,cpu root=ROOTDEV\n", b"cgroup_enable=memory,cpu root=ROOTDEV cgroup_enable=memory\n"),
+    ],
+)
+def test_install_enables_memory_cgroup_preserving_cmdline_bytes(
+    tmp_path: Path, before: bytes | None, expected: bytes | None
+) -> None:
+    root = tmp_path / "root"
+    cmdline = root / "boot/firmware/cmdline.txt"
+    if before is not None:
+        cmdline.parent.mkdir(parents=True)
+        cmdline.write_bytes(before)
+    uv_source = _stub_uv(tmp_path)
+    for _ in range(2):
+        result = _run_install(root, tmp_path / "accounts", uv_source)
+        assert result.returncode == 0, result.stdout + result.stderr
+        if expected is None:
+            assert not cmdline.exists()
+        else:
+            assert cmdline.read_bytes() == expected
+
+
+@pytest.mark.parametrize("contents", [None, b"root=ROOTDEV\n", b"root=ROOTDEV cgroup_enable=memory\n"])
+def test_verify_reports_only_missing_memory_cgroup_argument(
+    installed_root: tuple[Path, Path, Path], contents: bytes | None
+) -> None:
+    root, accounts, uv_source = installed_root
+    cmdline = root / "boot/firmware/cmdline.txt"
+    if contents is not None:
+        cmdline.parent.mkdir(parents=True)
+        cmdline.write_bytes(contents)
+    result = _run_install(root, accounts, None, command="verify")
+    assert result.returncode in (0, 1), result.stderr
+    diffs = [json.loads(line) for line in result.stdout.splitlines()]
+    kernel_diffs = [d for d in diffs if d["kind"] == "kernel_cmdline"]
+    missing = contents is not None and b"cgroup_enable=memory" not in contents.split()
+    assert bool(kernel_diffs) == missing
+    if missing:
+        assert kernel_diffs[0]["path"] == "boot/firmware/cmdline.txt"
+        result = _run_install(root, accounts, uv_source)
+        assert result.returncode == 0, result.stderr
+        result = _run_install(root, accounts, None, command="verify")
+        assert result.returncode in (0, 1), result.stderr
+        assert not any(json.loads(line)["kind"] == "kernel_cmdline" for line in result.stdout.splitlines())
+
+
+@pytest.mark.parametrize("contents", [b"root=ROOTDEV\nquiet\n", b"root=ROOTDEV\rquiet"])
+def test_install_refuses_to_modify_multiline_kernel_cmdline(tmp_path: Path, contents: bytes) -> None:
+    root = tmp_path / "root"
+    cmdline = root / "boot/firmware/cmdline.txt"
+    cmdline.parent.mkdir(parents=True)
+    cmdline.write_bytes(contents)
+    result = _run_install(root, tmp_path / "accounts", _stub_uv(tmp_path))
+    assert result.returncode != 0
+    assert cmdline.read_bytes() == contents
