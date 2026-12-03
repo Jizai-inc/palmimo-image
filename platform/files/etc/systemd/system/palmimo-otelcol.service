@@ -1,0 +1,26 @@
+[Unit]
+Description=Palmimo OpenTelemetry Collector
+After=network.target
+
+[Service]
+User=palmimo-otelcol
+Group=palmimo-otelcol
+ExecStart=/usr/lib/palmimo/otelcol-launch
+LogsDirectory=palmimo/telemetry
+LogsDirectoryMode=0750
+StateDirectory=palmimo-otelcol
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+Nice=10
+CPUQuota=25%
+MemoryHigh=256M
+MemoryMax=320M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

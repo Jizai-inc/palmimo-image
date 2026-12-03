@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+config=/usr/lib/palmimo/otelcol/config.yaml
+if [ -f /var/lib/palmimo/otelcol/config.yaml ]; then
+    config=/var/lib/palmimo/otelcol/config.yaml
+fi
+exec /usr/local/bin/otelcol-contrib --config="$config"

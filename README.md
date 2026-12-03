@@ -410,3 +410,39 @@ never adopt an unrecorded device automatically. After intentionally removing or 
 stop display users and remove `state.json` to forget its identity. To disable boot
 updates, create `/etc/palmimo/display-firmware.disabled`; platform verification
 checks the unit file, not whether the unit is enabled.
+
+### OpenTelemetry Collector
+
+Platform 11 installs and enables `palmimo-otelcol.service` on new images and
+existing devices. The pinned `otelcol-contrib` 0.166.0 accepts OTLP/HTTP
+(including JSON) at `127.0.0.1:4318`; health checks listen on `127.0.0.1:13133`.
+By default it only records app-supplied traces, logs and metrics as JSON Lines
+in `/var/log/palmimo/telemetry/`. It does not collect host metrics or export
+to a remote service. Each signal rotates at 32 MB with eight backups and
+14-day retention (about 0.9 GB total). CPU is capped at 25%, with memory
+pressure at 256 MiB and a hard limit of 320 MiB.
+
+The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
+`/var/lib/palmimo/otelcol/config.yaml` instead; the launcher prefers that file,
+and platform updates and verification leave its contents alone. Portal's `user`
+account can read the telemetry through the dedicated `palmimo-otelcol` group
+and can start, stop, restart or reset-failed only this Collector unit through
+its Collector polkit rule. Portal configuration generation is separate work.
+
+### Upgrading Collector
+
+Update the Collector version, arm64 archive SHA-256 and URL in the manifest,
+and the amd64 archive SHA-256 in `ci.yml`. Bump the platform version. Download
+both release archives and verify their SHA-256 against the upstream release
+checksums before running `--version` and `validate` with the new binaries.
+Download the arm64 `.tar.gz.sbom.json` release asset and compare its SHA-256
+with the release checksum before replacing both copies under
+`platform/files/usr/share/doc/palmimo-otelcol/` and
+`files/boot/firmware/licenses/otelcol/`. Check its SPDX version, package list
+and license declarations, and update the LICENSE from the matching contrib
+tag. For 0.166.0 the SPDX 2.3 SBOM lists 1096 packages and its SHA-256 is
+`c91575fe4e6512fc6f5ab326a55143b86bd75b42937ce20768cbe600f1997014`.
+The bundled license is Apache-2.0; dependency licenses are listed in the SBOM.
+Full dependency license texts will be bundled in a later version. Sources
+for MPL-2.0 dependencies are available from the upstream tags identified by
+the SBOM's package versions.

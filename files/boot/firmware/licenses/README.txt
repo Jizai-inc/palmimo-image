@@ -51,3 +51,15 @@ device at /usr/share/doc/<package>/copyright (the standard Debian
 location) -- the copies under pi/ in this directory are a convenience
 duplicate for anyone who only has the SD card and a card reader, not a
 substitute for that on-device location.
+
+OpenTelemetry Collector
+----------------------
+
+  otelcol/
+      LICENSE is the Apache-2.0 license for otelcol-contrib 0.166.0.
+      otelcol-contrib_0.166.0_linux_arm64.tar.gz.sbom.json is the upstream
+      SPDX 2.3 SBOM listing 1096 packages and their dependency licenses.
+      Full dependency license texts will be bundled in a later version.
+      Sources for MPL-2.0 dependencies are available from their upstream
+      tags, identified by the package versions in the SBOM.
+      Copies are installed at /usr/share/doc/palmimo-otelcol/ on the device.

@@ -69,15 +69,15 @@ ensure_group() {
 }
 
 ensure_user() {
-  local name="$1" supplementary_groups="$2"
+  local name="$1" supplementary_groups="$2" primary_group="$3"
   if [ -n "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
     record_account_intent \
-      "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid palmimo-apps --groups ${supplementary_groups} ${name}"
+      "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid ${primary_group} --groups ${supplementary_groups} ${name}"
     return 0
   fi
   grep -q "^${name}:" "${ROOT%/}/etc/passwd" 2>/dev/null && return 0
   useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
-    --gid palmimo-apps --groups "${supplementary_groups}" -R "${ROOT}" "${name}"
+    --gid "${primary_group}" --groups "${supplementary_groups}" -R "${ROOT}" "${name}"
 }
 
 _apt_root_run() {
@@ -440,7 +440,7 @@ uv_version() {
   printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
-install_uv_binary() {
+install_external_binary() {
   local source="$1" dest="$2" mode="$3" owner="$4" group="$5"
   if [ -n "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
     mkdir -p "$(dirname "$dest")"
@@ -503,8 +503,54 @@ PYEOF
       echo "install.sh: uv source does not match manifest version" >&2
       exit 1
     }
-    [ "$update_system" = 0 ] || install_uv_binary "$source" "$dest" "$mode" "$owner" "$group"
-    [ "$update_home" = 0 ] || install_uv_binary "$source" "$home_uv" 0755 user user
+    [ "$update_system" = 0 ] || install_external_binary "$source" "$dest" "$mode" "$owner" "$group"
+    [ "$update_home" = 0 ] || install_external_binary "$source" "$home_uv" 0755 user user
+  fi
+  chmod "$mode" "$dest"
+  if [ -z "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
+    local uid gid
+    uid="$(target_uid "$owner")"
+    gid="$(target_gid "$group")"
+    chown "$uid:$gid" "$dest"
+  fi
+)
+
+otelcol_version() {
+  local output
+  output="$("$1" --version 2>/dev/null)" || return 0
+  [[ "$output" =~ ^otelcol-contrib\ version\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 0
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+install_otelcol() (
+  local row path mode owner group version url sha
+  row="$(python3 "${MANIFEST_TOOL}" "${MANIFEST}" otelcol)"
+  IFS=$'\t' read -r path mode owner group version url sha <<< "$row"
+  local dest="${ROOT%/}/${path}" tmp archive source
+  if [ "$(otelcol_version "$dest")" != "$version" ]; then
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    archive="$tmp/otelcol.tar.gz"
+    if [ -n "${PALMIMO_OTELCOL_SOURCE:-}" ]; then
+      cp "$PALMIMO_OTELCOL_SOURCE" "$archive"
+    else
+      curl -fLsS "$url" -o "$archive"
+    fi
+    python3 - "$archive" "$sha" <<'PYEOF'
+import hashlib
+import sys
+from pathlib import Path
+
+if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != sys.argv[2]:
+    sys.exit("otelcol archive sha256 mismatch")
+PYEOF
+    tar -xzf "$archive" -C "$tmp" otelcol-contrib
+    source="$tmp/otelcol-contrib"
+    [ "$(otelcol_version "$source")" = "$version" ] || {
+      echo "install.sh: otelcol source does not match manifest version" >&2
+      exit 1
+    }
+    install_external_binary "$source" "$dest" "$mode" "$owner" "$group"
   fi
   chmod "$mode" "$dest"
   if [ -z "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
@@ -558,20 +604,45 @@ enable_identity_relocate() {
   fi
 }
 
+enable_otelcol() {
+  local root="${ROOT%/}"
+  [ -n "$root" ] || root=/
+  if [ -n "${PALMIMO_FAKE_ACCOUNTS:-}" ]; then
+    record_account_intent "systemctl --root=$root enable palmimo-otelcol.service"
+  else
+    systemctl --root="$root" enable palmimo-otelcol.service
+  fi
+}
+
 do_install() {
-  ensure_group palmimo-apps
-  ensure_user palmimo-app "video,audio,dialout,palmimo-apps"
-  add_user_to_group user palmimo-apps
+  local rows kind name primary groups group
+  rows="$(python3 "${MANIFEST_TOOL}" "${MANIFEST}" accounts)"
+  while IFS=$'\t' read -r kind name primary groups; do
+    if [ "$kind" = group ]; then
+      ensure_group "$name"
+    elif [ "$primary" != - ]; then
+      ensure_user "$name" "$groups" "$primary"
+    else
+      # No primary_group: an account the base image already provides
+      # ("user"); the bundle only adds memberships to it.
+      IFS=, read -ra memberships <<< "$groups"
+      for group in "${memberships[@]}"; do
+        add_user_to_group "$name" "$group"
+      done
+    fi
+  done <<< "$rows"
   install_apt_packages
   patch_comitup
 
   install_owned_files
   enable_display_firmware
   enable_identity_relocate
+  enable_otelcol
   install_managed_directories
   install_state_directories
   mkdir -p "${ROOT%/}/var/log/journal"
   install_uv
+  install_otelcol
   upgrade_uv_python
   upgrade_apt_packages
   install_bundle_cache
@@ -584,6 +655,7 @@ do_install() {
   # daemon-reload there fails and aborts the rest of install under set -e.
   if [ "${ROOT}" = "/" ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    systemctl restart --no-block palmimo-otelcol.service
     # Scoped to our own config: a global `--create` also processes every
     # other tmpfiles.d entry on the device, and one unrelated broken entry
     # there would abort this install under set -e.

@@ -41,10 +41,17 @@ def cmd_external_binaries(manifest: dict) -> None:
         print(f"{entry['path']}\t{entry['mode']}\t{entry['owner']}\t{entry['group']}")
 
 
-def cmd_uv(manifest: dict) -> None:
-    entry = next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/uv")
-    entry["url"] = entry["url"].format(version=entry["version"])
+def cmd_binary(manifest: dict, path: str) -> None:
+    entry = next(e for e in manifest["owns"]["external_binaries"] if e["path"] == path)
+    entry = {**entry, "url": entry["url"].format(version=entry["version"])}
     print("\t".join(entry[key] for key in ("path", "mode", "owner", "group", "version", "url", "sha256")))
+
+
+def cmd_accounts(manifest: dict) -> None:
+    for group in manifest["owns"]["groups"]:
+        print(f"group\t{group}\t-\t-")
+    for user in manifest["owns"]["users"]:
+        print(f"user\t{user['name']}\t{user.get('primary_group', '-')}\t{','.join(user['groups'])}")
 
 
 def cmd_bundle_cache(manifest: dict) -> None:
@@ -76,7 +83,9 @@ def cmd_repair_root_owned(manifest: dict) -> None:
 
 COMMANDS = {
     "version": cmd_version,
-    "uv": cmd_uv,
+    "uv": lambda m: cmd_binary(m, "usr/local/bin/uv"),
+    "otelcol": lambda m: cmd_binary(m, "usr/local/bin/otelcol-contrib"),
+    "accounts": cmd_accounts,
     "files": cmd_files,
     "managed-directories": cmd_managed_directories,
     "state-directories": cmd_state_directories,

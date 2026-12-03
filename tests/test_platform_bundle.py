@@ -8,6 +8,7 @@ tests never need root.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -61,6 +62,29 @@ def _stub_uv(tmp_path: Path, version: str | None = None) -> Path:
     return stub
 
 
+def _offline_collector_bundle(source: Path, dest: Path) -> Path:
+    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    stub = dest.parent / "fake-otelcol"
+    stub.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 99\necho otelcol-contrib version 0.166.0\n')
+    stub.chmod(0o755)
+    archive = dest.parent / "otelcol.tar.gz"
+    with (
+        gzip.GzipFile(filename=str(archive), mode="wb", mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w") as tar,
+    ):
+        info = tar.gettarinfo(stub, arcname="otelcol-contrib")
+        info.mtime = 0
+        with stub.open("rb") as content:
+            tar.addfile(info, content)
+    manifest_path = dest / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    entry = manifest["owns"]["external_binaries"][1]
+    entry["url"] = archive.as_uri()
+    entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    return dest
+
+
 def _run_install(
     root: Path,
     fake_accounts: Path,
@@ -70,6 +94,11 @@ def _run_install(
     installer: Path = INSTALL_SH,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
+    if command == "install" and not (extra_env or {}).get("PALMIMO_OTELCOL_SOURCE"):
+        bundle = root.parent / "offline-platform"
+        if bundle.exists():
+            shutil.rmtree(bundle)
+        installer = _offline_collector_bundle(installer.parent, bundle) / "install.sh"
     return subprocess.run(
         ["bash", str(installer), command, "--root", str(root)],
         env={
@@ -351,12 +380,14 @@ def test_verify_detects_app_account_drift(
 ) -> None:
     root, fake_accounts, _uv_source = installed_root
     (root / "etc/passwd").write_text(
-        "palmimo-app:x:1236:1236::/nonexistent:/usr/sbin/nologin\n"
+        "palmimo-otelcol:x:1237:1237::/nonexistent:/usr/sbin/nologin\n"
+        + "palmimo-app:x:1236:1236::/nonexistent:/usr/sbin/nologin\n"
         + ("" if (missing_user, missing_group) == ("user", None) else "user:x:1234:1234::/home/user:/bin/sh\n")
     )
     group_lines = []
     for name, gid, members in [
         ("palmimo-apps", 1235, ["user", "palmimo-app"]),
+        ("palmimo-otelcol", 1237, ["user"]),
         ("video", 44, ["palmimo-app"]),
         ("audio", 29, ["palmimo-app"]),
         ("dialout", 20, ["palmimo-app"]),
@@ -376,7 +407,7 @@ def test_verify_detects_app_account_drift(
             lines = [line for line in lines if not (line.startswith("usermod ") and line.endswith(" user"))]
         elif missing_user == "palmimo-app":
             for i, line in enumerate(lines):
-                if line.startswith("useradd "):
+                if line.startswith("useradd ") and line.endswith(" palmimo-app"):
                     groups = line.split("--groups ")[1].split()[0]
                     lines[i] = line.replace(groups, ",".join(g for g in groups.split(",") if g != missing_group))
                     if missing_group == "palmimo-apps":
@@ -507,7 +538,7 @@ def test_install_converges_stale_leftovers_to_a_fresh_install_tree_hash(tmp_path
     # version would retire. Both must disappear so a pre-existing device
     # and a fresh image converge to the same tree.
     bundle_dir = tmp_path / "bundle"
-    shutil.copytree(PLATFORM_DIR, bundle_dir, ignore=shutil.ignore_patterns("__pycache__"))
+    _offline_collector_bundle(PLATFORM_DIR, bundle_dir)
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     manifest["retired"] = ["etc/palmimo-old-app-platform.conf"]
     (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -650,7 +681,7 @@ def test_tmpfiles_conf_makes_run_palmimo_apps_writable_by_user() -> None:
 def test_add_user_to_group_is_idempotent_when_membership_already_exists(tmp_path: Path) -> None:
     root = tmp_path / "root"
     (root / "etc").mkdir(parents=True)
-    (root / "etc" / "group").write_text("palmimo-apps:x:999:user\n", encoding="utf-8")
+    (root / "etc" / "group").write_text("palmimo-apps:x:999:user\npalmimo-otelcol:x:998:user\n", encoding="utf-8")
     (root / "etc" / "passwd").write_text("user:x:1000:1000::/home/user:/bin/bash\n", encoding="utf-8")
     fake_accounts = tmp_path / "fake_accounts.txt"
     fake_accounts.touch()
@@ -1737,3 +1768,127 @@ def test_install_records_offline_identity_relocate_unit_enable(installed_root: t
     unit_link.parent.mkdir(parents=True, exist_ok=True)
     unit_link.symlink_to("/not-required-by-verification")
     assert _run_install(root, accounts, None, command="verify").returncode == 0
+
+
+@pytest.mark.parametrize("installed_version", [None, "0.165.0", "0.166.0", "0.167.0"])
+def test_collector_installs_only_when_version_differs(tmp_path: Path, installed_version: str | None) -> None:
+    bundle = _offline_collector_bundle(PLATFORM_DIR, tmp_path / "bundle")
+    archive = tmp_path / "otelcol.tar.gz"
+    root = tmp_path / "root"
+    dest = root / "usr/local/bin/otelcol-contrib"
+    if installed_version:
+        dest.parent.mkdir(parents=True)
+        dest.write_text(f"#!/bin/sh\necho otelcol-contrib version {installed_version}\n")
+        dest.chmod(0o755)
+    if installed_version == "0.166.0":
+        archive.unlink()
+    result = _run_install(
+        root,
+        tmp_path / "accounts",
+        _stub_uv(tmp_path),
+        installer=bundle / "install.sh",
+        extra_env={"PALMIMO_OTELCOL_SOURCE": str(archive)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert subprocess.check_output([str(dest), "--version"], text=True).strip() == "otelcol-contrib version 0.166.0"
+    assert not (root / "home/user/.local/bin/otelcol-contrib").exists()
+
+
+@pytest.mark.parametrize("failure", ["checksum", "version"])
+def test_collector_rejects_invalid_archive_without_replacing_binary(tmp_path: Path, failure: str) -> None:
+    bundle = _offline_collector_bundle(PLATFORM_DIR, tmp_path / "bundle")
+    archive = tmp_path / "otelcol.tar.gz"
+    if failure == "checksum":
+        archive.write_bytes(b"corrupt archive")
+    else:
+        stub = tmp_path / "fake-otelcol"
+        stub.write_text("#!/bin/sh\necho otelcol-contrib version 0.165.0\n")
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(stub, arcname="otelcol-contrib")
+        manifest_path = bundle / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["owns"]["external_binaries"][1]["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+    root = tmp_path / "root"
+    dest = root / "usr/local/bin/otelcol-contrib"
+    dest.parent.mkdir(parents=True)
+    original = "#!/bin/sh\necho otelcol-contrib version 0.164.0\n"
+    dest.write_text(original)
+    dest.chmod(0o755)
+    result = _run_install(
+        root,
+        tmp_path / "accounts",
+        _stub_uv(tmp_path),
+        installer=bundle / "install.sh",
+        extra_env={"PALMIMO_OTELCOL_SOURCE": str(archive)},
+    )
+    assert result.returncode != 0
+    assert dest.read_text() == original
+
+
+@pytest.mark.parametrize("version", ["0.165.0", "unreadable"])
+def test_verify_reports_collector_version_drift(installed_root: tuple[Path, Path, Path], version: str) -> None:
+    root, accounts, _ = installed_root
+    (root / "usr/local/bin/otelcol-contrib").write_text(f"#!/bin/sh\necho otelcol-contrib version {version}\n")
+    result = _run_install(root, accounts, None, command="verify")
+    assert result.returncode == 1
+    diffs = [json.loads(line) for line in result.stdout.splitlines()]
+    assert any(d["kind"] == "version" and d["path"] == "usr/local/bin/otelcol-contrib" for d in diffs)
+
+
+@pytest.mark.parametrize("drift", ["user", "group", "membership", "primary"])
+def test_verify_reports_collector_account_drift(installed_root: tuple[Path, Path, Path], drift: str) -> None:
+    root, accounts, _ = installed_root
+    lines = accounts.read_text().splitlines()
+    if drift == "user":
+        lines = [line for line in lines if not line.endswith(" palmimo-otelcol") or not line.startswith("useradd ")]
+    elif drift == "group":
+        lines.remove("groupadd --system palmimo-otelcol")
+    elif drift == "membership":
+        lines.remove("usermod -aG palmimo-otelcol user")
+    else:
+        lines = [line.replace("--gid palmimo-otelcol", "--gid palmimo-apps") for line in lines]
+    accounts.write_text("\n".join(lines) + "\n")
+    result = _run_install(root, accounts, None, command="verify")
+    assert result.returncode == 1
+    diffs = [json.loads(line) for line in result.stdout.splitlines()]
+    kind = {
+        "user": "user_missing",
+        "group": "group_missing",
+        "membership": "group_membership",
+        "primary": "primary_group",
+    }[drift]
+    name = "user" if drift == "membership" else "palmimo-otelcol"
+    assert any(d["kind"] == kind and d["path"] == name for d in diffs)
+
+
+@pytest.mark.parametrize("portal_config", [False, True])
+def test_collector_launcher_selects_config(tmp_path: Path, portal_config: bool) -> None:
+    script = (PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch").read_text()
+    for prefix in ("/usr/lib/palmimo", "/var/lib/palmimo", "/usr/local/bin"):
+        script = script.replace(prefix, str(tmp_path) + prefix)
+    config = tmp_path / "var/lib/palmimo/otelcol/config.yaml"
+    if portal_config:
+        config.parent.mkdir(parents=True)
+        config.write_text("portal configuration")
+    binary = tmp_path / "usr/local/bin/otelcol-contrib"
+    binary.parent.mkdir(parents=True)
+    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    binary.chmod(0o755)
+    result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    expected = config if portal_config else tmp_path / "usr/lib/palmimo/otelcol/config.yaml"
+    assert result.stdout.strip() == f"--config={expected}"
+
+
+def test_collector_install_enables_unit_and_preserves_portal_config(installed_root: tuple[Path, Path, Path]) -> None:
+    root, accounts, uv_source = installed_root
+    config = root / "var/lib/palmimo/otelcol/config.yaml"
+    config.write_text("Portal generated configuration")
+    assert _run_install(root, accounts, uv_source).returncode == 0
+    assert config.read_text() == "Portal generated configuration"
+    result = _run_install(root, accounts, None, command="verify")
+    assert result.returncode in (0, 1), result.stderr
+    diffs = [json.loads(line) for line in result.stdout.splitlines()]
+    assert not any(d["path"].startswith("var/lib/palmimo/otelcol") for d in diffs)
+    assert f"systemctl --root={root} enable palmimo-otelcol.service" in accounts.read_text().splitlines()

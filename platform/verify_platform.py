@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -162,6 +163,15 @@ def _check_external_binaries(manifest: dict, root: Path, fake_lines: set[str] | 
         if _mode(dst) != entry["mode"].zfill(4):
             diffs.append(_diff("mode", rel, expected=entry["mode"], actual=_mode(dst)))
         diffs.extend(_check_owner_group(rel, dst, entry, fake_lines))
+        if dst.name == "otelcol-contrib":
+            try:
+                result = subprocess.run([str(dst), "--version"], capture_output=True, text=True)
+                match = re.fullmatch(r"otelcol-contrib version ([0-9]+\.[0-9]+\.[0-9]+)\n?", result.stdout)
+                actual = match[1] if match and result.returncode == 0 else None
+            except OSError:
+                actual = None
+            if actual != entry["version"]:
+                diffs.append(_diff("version", rel, expected=entry["version"], actual=actual))
     return diffs
 
 
@@ -227,7 +237,7 @@ def _check_accounts(manifest: dict, root: Path, fake_accounts_file: str | None) 
         intents = [shlex.split(line) for line in _fake_account_lines(fake_accounts_file)]
         for args in intents:
             if args and args[0] == "groupadd":
-                groups.setdefault(args[-1], ("", set()))
+                groups.setdefault(args[-1], (f"fake:{args[-1]}", set()))
         for args in intents:
             if not args or args[0] not in ("useradd", "usermod"):
                 continue
@@ -237,6 +247,8 @@ def _check_accounts(manifest: dict, root: Path, fake_accounts_file: str | None) 
                 if option not in args:
                     continue
                 for group_name in args[args.index(option) + 1].split(","):
+                    if option == "--gid" and group_name in groups:
+                        users[name] = groups[group_name][0]
                     # Device groups are supplied by the base image; bundle-owned
                     # groups need their own groupadd intent or target entry.
                     if group_name not in manifest["owns"]["groups"]:
@@ -252,6 +264,9 @@ def _check_accounts(manifest: dict, root: Path, fake_accounts_file: str | None) 
         if name not in users:
             diffs.append(_diff("user_missing", name))
             continue
+        primary = user.get("primary_group")
+        if primary and (primary not in groups or users[name] != groups[primary][0]):
+            diffs.append(_diff("primary_group", name, expected=primary))
         for group_name in user["groups"]:
             if group_name not in groups:
                 diffs.append(_diff("group_membership", name, expected=group_name))

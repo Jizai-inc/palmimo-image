@@ -780,3 +780,32 @@ chroot でインタプリタが未導入なら Python 更新を省略する。
 `apt-get update` を共有する。未構成のパッケージは configure も対象とし、
 事後検査で構成完了かつ最低版以上でなければ install を失敗させる。
 verify はパッケージの版のずれを起動を止める差分として扱わない。
+
+### OpenTelemetry Collector（platform 11）
+
+基盤バンドルは `otelcol-contrib` 0.166.0 と `palmimo-otelcol.service` を配り、
+新規イメージと既存機の更新の両方で enable する。稼働中の systemd では
+`daemon-reload` 後に `restart --no-block` で反映する。
+専用の system user と主グループは `palmimo-otelcol`。Portal の `user` は
+このグループに所属し、polkit でこの unit の start・stop・restart・reset-failed
+だけを実行できる。
+
+受け口は OTLP/HTTP（JSON を含む）の `127.0.0.1:4318`、health check は
+`127.0.0.1:13133`。既定ではアプリが送った traces・logs・metrics だけを
+`/var/log/palmimo/telemetry/{traces,logs,metrics}.jsonl` に保存し、ホストの値は
+収集せず、外部へ送らない。各出力は 32 MB・バックアップ 8 個・14 日で回し、
+合計の目安は約 0.9 GB。CPUQuota は 25%、Nice は 10、MemoryHigh は 256 MiB、
+MemoryMax は 320 MiB。memory_limiter は各パイプラインの先頭で 96 MiB、
+spike 24 MiB、1 秒間隔とし、resourcedetection と 5 秒の batch が続く。
+
+起動スクリプトは Portal が生成する `/var/lib/palmimo/otelcol/config.yaml`
+があればそれを使い、なければ基盤所有の `/usr/lib/palmimo/otelcol/config.yaml`
+を使う。Portal 用ディレクトリは `user:palmimo-otelcol`、0750 で用意し、
+設定ファイル自体は所有一覧に入れない。Portal の設定生成は基盤の範囲外。
+ログは systemd の LogsDirectory、送信待ちキュー用の未使用領域
+`/var/lib/palmimo-otelcol` は StateDirectory で、ともに 0750 で作る。
+0.166.0 の file exporter はログを 0644 で作るので、ディレクトリの 0750 とグループで読める範囲が決まる。
+
+本体の LICENSE と上流 SBOM を root 側の `/usr/share/doc/palmimo-otelcol/` と
+boot 側の `licenses/otelcol/` に同梱する。版上げと SBOM の照合手順は
+[README](../README.md#upgrading-collector) にある。
