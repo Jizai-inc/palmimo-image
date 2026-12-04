@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from kernel_cmdline import memory_cgroup_update
+
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -290,7 +292,11 @@ def _check_retired(manifest: dict, root: Path) -> list[dict]:
 def _check_kernel_cmdline(root: Path) -> list[dict]:
     rel = "boot/firmware/cmdline.txt"
     path = root / rel
-    if path.is_file() and b"cgroup_enable=memory" not in path.read_bytes().split():
+    try:
+        updated = memory_cgroup_update(path)
+    except (OSError, ValueError):
+        return []
+    if updated is not None:
         return [_diff("kernel_cmdline", rel, expected="cgroup_enable=memory")]
     return []
 

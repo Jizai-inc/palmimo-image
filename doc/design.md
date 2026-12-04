@@ -804,8 +804,10 @@ MemoryMax は 320 MiB。memory_limiter は各パイプラインの先頭で 96 M
 spike 24 MiB、1 秒間隔とし、resourcedetection と 5 秒の batch が続く。
 MemoryHigh / MemoryMax には memory cgroup が必要なため、基盤の install は
 `/boot/firmware/cmdline.txt` があれば `cgroup_enable=memory` を末尾に追加する。
-既存の引数と末尾の改行を保持し、反映は次の再起動からとなる。
-verify はこのファイルの引数だけを確認し、稼働中の `/proc/cmdline` は確認しない。
+既存の引数と末尾の空白・空行を保持し、反映は次の再起動からとなる。
+空のファイル、複数の有内容行、書き込めないファイルは警告して install を続ける。
+verify は同じ判定で修正可能なファイルの引数だけを確認し、稼働中の `/proc/cmdline` は確認しない。
+新規イメージは、install 後に引数の存在を別途確認し、不足していればビルドを止める。
 
 起動スクリプトは Portal が生成する `/var/lib/palmimo/otelcol/config.yaml`
 が読めて validate を通るときだけそれを使い、それ以外は理由を stderr に出して

@@ -440,10 +440,12 @@ enables and restarts Collector, so persistent stopping needs a separate Portal d
 Verification does not check whether Collector is running; use the health check
 at `127.0.0.1:13133`.
 
-RC device checks: confirm `memory` is present in
-`/sys/fs/cgroup/cgroup.controllers`, and record idle `MemoryCurrent` with
-`systemctl show palmimo-otelcol.service -p MemoryCurrent`. The Go runtime uses
-`GOMEMLIMIT=200MiB`; memory cgroup availability on the Pi remains unconfirmed.
+RC device checks: before reboot, record `/proc/cmdline`; installing the boot
+argument does not change the running kernel. After reboot, confirm `memory`
+is present in `/sys/fs/cgroup/cgroup.controllers` and inspect
+`systemctl show palmimo-otelcol.service -p MemoryMax -p MemoryCurrent`.
+`MemoryMax` should be 335544320 bytes (320 MiB); also record idle `MemoryCurrent`.
+The Go runtime uses `GOMEMLIMIT=200MiB`.
 
 ### Upgrading Collector
 
@@ -469,17 +471,23 @@ cp platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt \
   files/boot/firmware/licenses/otelcol/THIRD_PARTY_NOTICES.txt
 ```
 
-Go downloads and verifies each module using the caller's environment. The tool
-collects root license files, groups byte-identical texts, and preserves each
-module's NOTICE and PATENTS files. Modules listed in
+Go downloads use `https://proxy.golang.org` and `sum.golang.org`, clearing
+`GOFLAGS`, `GONOSUMDB`, `GONOSUMCHECK`, `GOPRIVATE` and `GOINSECURE` in the child
+environment; the caller's GOPATH remains available. The tool searches each module
+recursively, excluding hidden directories and directories whose names contain
+`testdata` (case-insensitive). It collects LICENSE, LICENCE, COPYING and COPYRIGHT
+files and every file under LICENSES directories, groups byte-identical texts,
+and retains each NOTICE and PATENTS file. Each attribution identifies the
+`module@version / relative/path`. Modules listed in
 `oss-otelcol-license-missing-allow.txt` as exact `module@version` entries with
 reviewed reasons after `#` are not downloaded; their reasons are included as
 license text exceptions. The distribution's generated main module is covered by
 the bundled LICENSE. Unlisted download failures or missing license texts fail
-generation; parent and nested directories are not searched.
-Review the generated file and both copies before shipping. The inventory contract
-test checks both copies against the SBOM, and skips with `生成待ち` until notices
-are present. The header records the source SBOM's byte-level SHA-256, so changing
+generation; parent directories are not searched. Allow entries absent from the
+SBOM also fail generation and must be reviewed when updating dependencies.
+Review the generated file and both copies before shipping. The contract test
+checks the manifest archive checksum against the SBOM, byte equality of both
+SBOM and notice copies, the header's SBOM checksum, and the module inventory. The header records the source SBOM's byte-level SHA-256, so changing
 SBOM formatting or package order changes that checksum while notice order stays
 stable.
 

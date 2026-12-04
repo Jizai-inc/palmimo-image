@@ -401,7 +401,7 @@ install_bundle_cache() {
   rm -rf "$tmp"
   mkdir -p "$tmp"
   cp -a "${SCRIPT_DIR}/manifest.json" "${SCRIPT_DIR}/install.sh" "${SCRIPT_DIR}/manifest_tool.py" \
-    "${SCRIPT_DIR}/verify_platform.py" "$tmp/"
+    "${SCRIPT_DIR}/verify_platform.py" "${SCRIPT_DIR}/kernel_cmdline.py" "$tmp/"
   cp -a "${FILES_DIR}" "$tmp/files"
   find "$tmp" -type d -exec chmod 0755 {} +
   if [ -z "${PALMIMO_FAKE_ACCOUNTS:-}" ] && grep -q "^user:" "${ROOT%/}/etc/passwd" 2>/dev/null; then
@@ -628,32 +628,11 @@ enable_memory_cgroup() {
     log "skipped memory cgroup argument (cmdline.txt not found under ${ROOT})"
     return 0
   fi
-  python3 - "$cmdline" <<'PYEOF'
-import os
-import stat
-import sys
-import tempfile
-from pathlib import Path
-
-path = Path(sys.argv[1])
-data = path.read_bytes()
-if b"cgroup_enable=memory" in data.split():
-    sys.exit(0)
-ending = b"\r\n" if data.endswith(b"\r\n") else b"\n" if data.endswith(b"\n") else b""
-line = data[:-len(ending)] if ending else data
-if b"\n" in line or b"\r" in line:
-    sys.exit("cmdline.txt must contain a single kernel command line")
-fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".cmdline.")
-try:
-    with os.fdopen(fd, "wb") as output:
-        output.write(line + b" cgroup_enable=memory" + ending)
-        output.flush()
-        os.fchmod(output.fileno(), stat.S_IMODE(path.stat().st_mode))
-        os.fsync(output.fileno())
-    os.replace(temporary, path)
-finally:
-    Path(temporary).unlink(missing_ok=True)
-PYEOF
+  local result
+  result="$(python3 "${SCRIPT_DIR}/kernel_cmdline.py" "$cmdline")"
+  if [ "$result" = updated ]; then
+    log "added cgroup_enable=memory; effective from the next boot"
+  fi
 }
 
 do_install() {

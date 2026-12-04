@@ -1969,6 +1969,9 @@ def test_collector_write_failure_preserves_existing_binary(tmp_path: Path) -> No
         (b"root=PARTUUID=1234-02 rootwait", b"root=PARTUUID=1234-02 rootwait cgroup_enable=memory"),
         (b"root=ROOTDEV \t\n", b"root=ROOTDEV \t cgroup_enable=memory\n"),
         (b"root=ROOTDEV\r\n", b"root=ROOTDEV cgroup_enable=memory\r\n"),
+        (b"root=X rootwait\n\n", b"root=X rootwait cgroup_enable=memory\n\n"),
+        (b"root=X\n ", b"root=X cgroup_enable=memory\n "),
+        (b"root=X\r\n \t\r\n", b"root=X cgroup_enable=memory\r\n \t\r\n"),
         (b"cgroup_enable=memory root=ROOTDEV\n", b"cgroup_enable=memory root=ROOTDEV\n"),
         (b"root=ROOTDEV\tcgroup_enable=memory", b"root=ROOTDEV\tcgroup_enable=memory"),
         (b"cgroup_enable=memory,cpu root=ROOTDEV\n", b"cgroup_enable=memory,cpu root=ROOTDEV cgroup_enable=memory\n"),
@@ -1992,7 +1995,18 @@ def test_install_enables_memory_cgroup_preserving_cmdline_bytes(
             assert cmdline.read_bytes() == expected
 
 
-@pytest.mark.parametrize("contents", [None, b"root=ROOTDEV\n", b"root=ROOTDEV cgroup_enable=memory\n"])
+@pytest.mark.parametrize(
+    "contents",
+    [
+        None,
+        b"root=ROOTDEV\n",
+        b"root=ROOTDEV cgroup_enable=memory\n",
+        b"root=X\n\n",
+        b"root=X\n ",
+        b"",
+        b"root=X\nquiet\n",
+    ],
+)
 def test_verify_reports_only_missing_memory_cgroup_argument(
     installed_root: tuple[Path, Path, Path], contents: bytes | None
 ) -> None:
@@ -2005,7 +2019,7 @@ def test_verify_reports_only_missing_memory_cgroup_argument(
     assert result.returncode in (0, 1), result.stderr
     diffs = [json.loads(line) for line in result.stdout.splitlines()]
     kernel_diffs = [d for d in diffs if d["kind"] == "kernel_cmdline"]
-    missing = contents is not None and b"cgroup_enable=memory" not in contents.split()
+    missing = contents in (b"root=ROOTDEV\n", b"root=X\n\n", b"root=X\n ")
     assert bool(kernel_diffs) == missing
     if missing:
         assert kernel_diffs[0]["path"] == "boot/firmware/cmdline.txt"
@@ -2016,12 +2030,54 @@ def test_verify_reports_only_missing_memory_cgroup_argument(
         assert not any(json.loads(line)["kind"] == "kernel_cmdline" for line in result.stdout.splitlines())
 
 
-@pytest.mark.parametrize("contents", [b"root=ROOTDEV\nquiet\n", b"root=ROOTDEV\rquiet"])
-def test_install_refuses_to_modify_multiline_kernel_cmdline(tmp_path: Path, contents: bytes) -> None:
+@pytest.mark.parametrize("contents", [b"root=ROOTDEV\nquiet\n", b"root=ROOTDEV\rquiet", b"", b" \n\t"])
+def test_install_skips_unrepairable_kernel_cmdline(tmp_path: Path, contents: bytes) -> None:
     root = tmp_path / "root"
     cmdline = root / "boot/firmware/cmdline.txt"
     cmdline.parent.mkdir(parents=True)
     cmdline.write_bytes(contents)
     result = _run_install(root, tmp_path / "accounts", _stub_uv(tmp_path))
-    assert result.returncode != 0
+    assert result.returncode == 0, result.stdout + result.stderr
     assert cmdline.read_bytes() == contents
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(
+            "permissions", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses mode permissions")
+        ),
+        "full",
+    ],
+)
+def test_unwritable_kernel_cmdline_does_not_block_install_or_report_drift(tmp_path: Path, failure: str) -> None:
+    root = tmp_path / "root"
+    cmdline = root / "boot/firmware/cmdline.txt"
+    cmdline.parent.mkdir(parents=True)
+    original = b"root=ROOTDEV\n"
+    cmdline.write_bytes(original)
+    extra_env = {}
+    if failure == "permissions":
+        cmdline.parent.chmod(0o555)
+    else:
+        stubs = tmp_path / "python-stubs"
+        stubs.mkdir()
+        (stubs / "sitecustomize.py").write_text(
+            "import os\noriginal = os.statvfs\n"
+            "def statvfs(path):\n"
+            "    values = list(original(path))\n"
+            "    if str(path).endswith('/boot/firmware'):\n"
+            "        values[3] = values[4] = 0\n"
+            "    return os.statvfs_result(values)\n"
+            "os.statvfs = statvfs\n"
+        )
+        extra_env["PYTHONPATH"] = str(stubs)
+    try:
+        result = _run_install(root, tmp_path / "accounts", _stub_uv(tmp_path), extra_env=extra_env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert cmdline.read_bytes() == original
+        result = _run_install(root, tmp_path / "accounts", None, command="verify", extra_env=extra_env)
+        assert result.returncode in (0, 1), result.stderr
+        assert not any(json.loads(line)["kind"] == "kernel_cmdline" for line in result.stdout.splitlines())
+    finally:
+        cmdline.parent.chmod(0o755)

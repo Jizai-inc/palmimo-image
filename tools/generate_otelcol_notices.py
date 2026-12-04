@@ -2,7 +2,7 @@
 """Generate Collector dependency notices from an SPDX SBOM using Go's module cache.
 
 Download verification and cache settings are handled by `go mod download`.
-Only each module's root directory is inspected for license and notice files.
+Modules are searched recursively, excluding hidden and testdata directories.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from urllib.parse import unquote
 
 
 DEFAULT_ALLOW_FILE = Path(__file__).resolve().parents[1] / "oss-otelcol-license-missing-allow.txt"
-LICENSE_FILE = re.compile(r"^(LICENSE|LICENCE|COPYING)", re.IGNORECASE)
+LICENSE_FILE = re.compile(r"^(LICENSE|LICENCE|COPYING|COPYRIGHT)", re.IGNORECASE)
 NOTICE_FILE = re.compile(r"^(NOTICE|PATENTS)", re.IGNORECASE)
 
 
@@ -29,10 +30,27 @@ def download_module(module: str) -> Path:
     # the toolchain module for that Go release holds the same tree, LICENSE included, and
     # `go mod download` verifies it like any other module.
     source = f"golang.org/toolchain@v0.0.1-go{version}.linux-amd64" if name == "stdlib" else module
-    result = subprocess.run(["go", "mod", "download", "-json", source], check=True, capture_output=True, text=True)
-    response = json.loads(result.stdout)
-    if response.get("Error"):
-        raise ValueError(f"{module}: {response['Error']}")
+    environment = {
+        **os.environ,
+        **dict.fromkeys(("GOFLAGS", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE"), ""),
+        "GOSUMDB": "sum.golang.org",
+        "GOPROXY": "https://proxy.golang.org",
+    }
+    result = subprocess.run(
+        ["go", "mod", "download", "-json", source],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        env=environment,
+    )
+    try:
+        response = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        response = {}
+    if result.returncode or response.get("Error"):
+        reason = response.get("Error") or result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+        raise ValueError(f"{module}: {reason}")
     directory = Path(response["Dir"])
     if not directory.is_dir():
         raise ValueError(f"{module}: module directory not found: {directory}")
@@ -83,6 +101,9 @@ def generate_notices(
     sbom = json.loads(source)
     modules = _modules(sbom)
     allowed = _allowed_modules(allow_file)
+    stale = sorted(set(allowed) - set(modules))
+    if stale:
+        raise ValueError("Allowed modules absent from SBOM:\n" + "\n".join(stale))
     licenses: dict[bytes, set[str]] = {}
     notices: list[tuple[str, str, bytes]] = []
     missing = []
@@ -92,16 +113,22 @@ def generate_notices(
             continue
         directory = download(module)
         has_license = False
-        for path in sorted(directory.iterdir(), key=lambda p: (p.name.casefold(), p.name)):
-            if not path.is_file():
-                continue
-            if LICENSE_FILE.match(path.name):
-                body = path.read_bytes()
-                if body.strip():
-                    licenses.setdefault(body, set()).add(module)
-                    has_license = True
-            elif NOTICE_FILE.match(path.name):
-                notices.append((module, path.name, path.read_bytes()))
+        for root, directories, filenames in os.walk(directory):
+            directories[:] = sorted(d for d in directories if not d.startswith(".") and "testdata" not in d.casefold())
+            for filename in sorted(filenames):
+                path = Path(root) / filename
+                if not path.is_file():
+                    continue
+                relative = path.relative_to(directory)
+                label = f"{module} / {relative.as_posix()}"
+                in_licenses = any(part.casefold() == "licenses" for part in relative.parts[:-1])
+                if LICENSE_FILE.match(filename) or in_licenses:
+                    body = path.read_bytes()
+                    if body.strip():
+                        licenses.setdefault(body, set()).add(label)
+                        has_license = True
+                elif NOTICE_FILE.match(filename):
+                    notices.append((module, relative.as_posix(), path.read_bytes()))
         if not has_license:
             missing.append(module)
     unallowed = [module for module in missing if module not in allowed]
@@ -125,7 +152,7 @@ def generate_notices(
     for module in missing:
         chunks.append(f"License text exception: {module}\n{allowed[module]}\n\n".encode())
     for body, users in sorted(licenses.items(), key=lambda item: (min(item[1]), tuple(sorted(item[1])), item[0])):
-        chunks.append(("License text\n" + "\n".join(sorted(users)) + "\n").encode())
+        chunks.append(("License text\n" + "\n".join(sorted(users)) + "\n\n----\n").encode())
         chunks.extend([body, b"\n\n"])
     for module, filename, body in notices:
         chunks.extend([f"{module} / {filename}\n".encode(), body, b"\n\n"])
