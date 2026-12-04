@@ -427,12 +427,38 @@ require the memory cgroup controller. Platform installation appends
 this takes effect on the next reboot.
 
 The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
-`/var/lib/palmimo/otelcol/config.yaml` instead. The launcher uses that file only
-when readable and validated, otherwise falling back to the default. Platform
-updates and verification leave its contents alone. Portal's `user`
-account can read the telemetry through the dedicated `palmimo-otelcol` group
-and can start, stop, restart or reset-failed only this Collector unit through
-its Collector polkit rule. Portal configuration generation is separate work.
+JSON at `/var/lib/palmimo/otelcol/config.yaml`. The Python 3 launcher accepts
+it only when it is readable, parses as JSON, passes the path rules below and
+passes Collector validation. Otherwise it uses the default with reason
+`missing`, `unreadable` or `invalid`. Platform updates and verification leave
+Portal's configuration alone.
+
+File exporter paths must be below `/var/log/palmimo/telemetry/`; file storage
+`directory` and `compaction.directory` must be below
+`/var/lib/palmimo/otelcol-state/queue/`. Paths containing `..` or symlinks that
+escape these directories are rejected. The launcher creates file exporter
+parent directories with mode 0750. Collector creates its queue directories;
+Portal configurations must enable `create_directory` for file storage.
+
+The selected bytes are copied to `/run/palmimo-otelcol/config.yaml` (0640),
+and Collector starts with that copy. The launcher atomically writes
+`/run/palmimo-otelcol/status.json` (0644) with `source` (`portal` or `default`),
+`reason` (null for Portal), the copy's `sha256`, and systemd's `invocation_id`
+(null outside systemd). If the launcher encounters an internal exception,
+it logs one line and starts Collector directly with the default configuration.
+
+The unit keeps disk queues in `/var/lib/palmimo/otelcol-state/queue/` under a
+0700 state directory. After startup, `confirm` waits up to 45 seconds for the
+health check. For a healthy Portal configuration it removes unused queue
+directories belonging to removed destinations. It preserves every configured
+storage and compaction directory, including their containing queue directory.
+Default configuration, missing health or unconfirmed status leaves queues alone.
+Cleanup never removes local records in `/var/log/palmimo/telemetry/`, including
+records from removed destinations. Cleanup errors do not fail service startup.
+
+Portal's `user` account can read telemetry through the dedicated
+`palmimo-otelcol` group and can start, stop, restart or reset-failed only this
+Collector unit through its Collector polkit rule.
 Portal must write its configuration with group read permission (0640 or broader)
 so the setgid directory's inherited `palmimo-otelcol` group can read it.
 Portal is granted only start, stop, restart and reset-failed; each platform install
