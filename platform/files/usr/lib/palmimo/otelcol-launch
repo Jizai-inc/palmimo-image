@@ -169,10 +169,23 @@ def launch() -> None:
     os.execv(binary, [str(binary), f"--config={config}"])
 
 
+def process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def healthy() -> bool:
     deadline = time.monotonic() + float(os.environ.get("PALMIMO_OTELCOL_CONFIRM_TIMEOUT", "45"))
     port = int(os.environ.get("PALMIMO_OTELCOL_HEALTH_PORT", "13133"))
+    main_pid = int(os.environ.get("MAINPID") or 0)
     while (remaining := deadline - time.monotonic()) > 0:
+        if main_pid and not process_alive(main_pid):
+            return False
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=min(1, remaining))
         try:
             connection.request("GET", "/")

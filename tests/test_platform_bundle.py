@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 import types
 from pathlib import Path
 
@@ -2476,3 +2477,26 @@ def test_unwritable_kernel_cmdline_does_not_block_install_or_report_drift(tmp_pa
         assert not any(json.loads(line)["kind"] == "kernel_cmdline" for line in result.stdout.splitlines())
     finally:
         cmdline.parent.chmod(0o755)
+
+
+def test_collector_confirm_stops_waiting_when_the_collector_exits(
+    collector_launch: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = collector_launch
+    finished = subprocess.Popen(["true"])
+    finished.wait()
+    started = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), "confirm"],
+        env={
+            **env,
+            "MAINPID": str(finished.pid),
+            "PALMIMO_OTELCOL_HEALTH_PORT": "9",
+            "PALMIMO_OTELCOL_CONFIRM_TIMEOUT": "30",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert time.monotonic() - started < 10

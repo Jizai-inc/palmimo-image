@@ -18,6 +18,9 @@ processors:
     override: false
   batch:
     timeout: 5s
+    send_batch_size: 512
+    # The file exporter refuses a write larger than its file size.
+    send_batch_max_size: 1024
 exporters:
   file/traces:
     path: /var/log/palmimo/telemetry/traces.jsonl
