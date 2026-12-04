@@ -294,7 +294,7 @@ def test_go_download_overrides_verification_bypass_environment(tmp_path: Path, m
     go = stubs / "go"
     go.write_text(
         "#!/usr/bin/env python3\nimport os,json\nfrom pathlib import Path\n"
-        + f"Path({str(observed)!r}).write_text(json.dumps({{key: os.environ[key] for key in {[*variables, 'GOPATH']!r}}}))\nprint(json.dumps({{'Dir': {str(tmp_path)!r}}}))\n"
+        + f"Path({str(observed)!r}).write_text(json.dumps({{key: os.environ[key] for key in {[*variables, 'GOPATH', 'GOENV']!r}}}))\nprint(json.dumps({{'Dir': {str(tmp_path)!r}}}))\n"
     )
     go.chmod(0o755)
     monkeypatch.setenv("GOPATH", str(tmp_path / "caller-cache"))
