@@ -35,6 +35,8 @@ def download_module(module: str) -> Path:
         **dict.fromkeys(("GOFLAGS", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GOINSECURE"), ""),
         "GOSUMDB": "sum.golang.org",
         "GOPROXY": "https://proxy.golang.org",
+        # Values saved with `go env -w` would otherwise fill the emptied variables back in.
+        "GOENV": "off",
     }
     result = subprocess.run(
         ["go", "mod", "download", "-json", source],

@@ -303,5 +303,6 @@ def test_go_download_overrides_verification_bypass_environment(tmp_path: Path, m
     environment = json.loads(observed.read_text())
     assert all(environment[variable] == "" for variable in variables[:5])
     assert environment["GOSUMDB"] == "sum.golang.org"
+    assert environment["GOENV"] == "off"
     assert environment["GOPROXY"] == "https://proxy.golang.org"
     assert environment["GOPATH"] == str(tmp_path / "caller-cache")
