@@ -29,6 +29,7 @@ include = [
     "platform/**/*.py",
     "**/palmimo-display-firmware",
     "**/identity-relocate",
+    "**/otelcol-launch",
 ]
 exclude = [
     ".venv",
@@ -94,6 +95,7 @@ files = [
     "platform/",
     "platform/files/usr/local/libexec/palmimo/palmimo-display-firmware",
     "platform/files/usr/lib/palmimo/identity-relocate",
+    "platform/files/usr/lib/palmimo/otelcol-launch",
 ]
 exclude = [
     "\\.venv",

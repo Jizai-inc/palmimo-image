@@ -1,0 +1,236 @@
+#!/usr/bin/python3 -I
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def device_path(path: str) -> Path:
+    return Path(os.environ.get("PALMIMO_OTELCOL_ROOT", "/")) / path.lstrip("/")
+
+
+def log(error: object) -> None:
+    print(f"otelcol-launch: {str(error).replace(chr(10), ' ')}", file=sys.stderr)
+
+
+def confined(value: str, root: Path) -> Path:
+    path = Path(value)
+    # The Collector turns "$$" into "$"; a "$" would make the path it uses differ from this one.
+    if "$" in value or not path.is_absolute() or ".." in path.parts:
+        raise ValueError("invalid storage path")
+    if not path.is_relative_to(root) or path == root:
+        raise ValueError("storage path outside allowed directory")
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root.resolve()) or resolved == root.resolve():
+        raise ValueError("storage symlink outside allowed directory")
+    return resolved
+
+
+def check_values(value: object) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if "::" in key:
+                raise ValueError("expanded configuration key")
+            check_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            check_values(item)
+    elif isinstance(value, str) and re.search(r"(?<!\$)(?:\$\$)*\$\{", value):
+        raise ValueError("configuration provider expansion")
+
+
+def check_config(config: dict) -> None:
+    check_values(config)
+    allowed = {
+        "receivers": {"otlp", "host_metrics"},
+        "processors": {"memory_limiter", "resource_detection", "batch"},
+        "exporters": {"file", "otlp_http"},
+        "extensions": {"health_check", "file_storage"},
+    }
+    if config.keys() - (allowed.keys() | {"service"}):
+        raise ValueError("unsupported configuration section")
+    for section, types in allowed.items():
+        for name in config.get(section, {}):
+            if name.split("/", 1)[0] not in types:
+                raise ValueError("unsupported component type")
+    if config.get("service", {}).get("telemetry", {}).keys() - {"metrics"}:
+        raise ValueError("unsupported Collector telemetry")
+    health = [
+        component for name, component in config.get("extensions", {}).items() if name.split("/", 1)[0] == "health_check"
+    ]
+    if not health or any(component.get("endpoint") != "127.0.0.1:13133" for component in health):
+        raise ValueError("health check endpoint must be 127.0.0.1:13133")
+
+
+def storage_paths(config: dict) -> tuple[list[Path], list[Path]]:
+    files = []
+    queues = []
+    for name, exporter in config.get("exporters", {}).items():
+        if name == "file" or name.startswith("file/"):
+            files.append(confined(exporter["path"], device_path("/var/log/palmimo/telemetry")))
+    for name, extension in config.get("extensions", {}).items():
+        if name == "file_storage" or name.startswith("file_storage/"):
+            root = device_path("/var/lib/palmimo/otelcol-state/queue")
+            queues.append(confined(extension["directory"], root))
+            if "directory" in extension.get("compaction", {}):
+                queues.append(confined(extension["compaction"]["directory"], root))
+    return files, queues
+
+
+def write_file(path: Path, data: bytes, mode: int) -> None:
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def select_config(snapshot: Path, binary: Path, default: Path) -> tuple[bytes, str, str | None]:
+    candidate = device_path("/var/lib/palmimo/otelcol/config.yaml")
+    try:
+        data = candidate.read_bytes()
+    except FileNotFoundError:
+        return default.read_bytes(), "default", "missing"
+    except OSError:
+        return default.read_bytes(), "default", "unreadable"
+    try:
+        config = json.loads(data)
+        check_config(config)
+        files, _ = storage_paths(config)
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+        return default.read_bytes(), "default", "invalid"
+    # Validate the same bytes that will be passed to the running Collector.
+    write_file(snapshot, data, 0o640)
+    try:
+        result = subprocess.run(
+            [str(binary), "validate", f"--config={snapshot}"],
+            stdout=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return default.read_bytes(), "default", "validate_timeout"
+    if result.returncode:
+        return default.read_bytes(), "default", "invalid"
+    for file in files:
+        missing = []
+        parent = file.parent
+        while not parent.exists():
+            missing.append(parent)
+            parent = parent.parent
+        for parent in reversed(missing):
+            parent.mkdir(mode=0o750)
+            parent.chmod(0o750)
+    return data, "portal", None
+
+
+def launch() -> None:
+    default = device_path("/usr/lib/palmimo/otelcol/config.yaml")
+    binary = device_path("/usr/local/bin/otelcol-k8s")
+    runtime = device_path("/run/palmimo-otelcol")
+    status = runtime / "status.json"
+    try:
+        runtime.mkdir(mode=0o755, parents=True, exist_ok=True)
+        snapshot = runtime / "config.yaml"
+        data, source, reason = select_config(snapshot, binary, default)
+        write_file(snapshot, data, 0o640)
+        write_file(
+            status,
+            json.dumps(
+                {
+                    "source": source,
+                    "reason": reason,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "invocation_id": os.environ.get("INVOCATION_ID"),
+                }
+            ).encode(),
+            0o644,
+        )
+        log(f"source={source} reason={reason}")
+        config = snapshot
+    except Exception as error:
+        log(error)
+        with contextlib.suppress(OSError):
+            status.unlink(missing_ok=True)
+        config = default
+    os.execv(binary, [str(binary), f"--config={config}"])
+
+
+def process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def healthy() -> bool:
+    deadline = time.monotonic() + float(os.environ.get("PALMIMO_OTELCOL_CONFIRM_TIMEOUT", "45"))
+    port = int(os.environ.get("PALMIMO_OTELCOL_HEALTH_PORT", "13133"))
+    main_pid = int(os.environ.get("MAINPID") or 0)
+    while (remaining := deadline - time.monotonic()) > 0:
+        if main_pid and not process_alive(main_pid):
+            return False
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=min(1, remaining))
+        try:
+            connection.request("GET", "/")
+            if connection.getresponse().status == 200:
+                return True
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            connection.close()
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    return False
+
+
+def confirm() -> None:
+    try:
+        if not healthy():
+            log("health check timed out; queues retained")
+            return
+        runtime = device_path("/run/palmimo-otelcol")
+        status = json.loads((runtime / "status.json").read_bytes())
+        if status["source"] != "portal" or status["invocation_id"] != os.environ.get("INVOCATION_ID"):
+            return
+        data = (runtime / "config.yaml").read_bytes()
+        if hashlib.sha256(data).hexdigest() != status["sha256"]:
+            return
+        _, used = storage_paths(json.loads(data))
+        queue = device_path("/var/lib/palmimo/otelcol-state/queue")
+        if queue.is_symlink() or not queue.exists():
+            return
+        for child in queue.iterdir():
+            try:
+                if child.is_symlink() or not child.is_dir():
+                    continue
+                resolved = child.resolve()
+                if any(path.is_relative_to(resolved) or resolved.is_relative_to(path) for path in used):
+                    continue
+                shutil.rmtree(child)
+            except Exception as error:
+                log(error)
+    except Exception as error:
+        log(error)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["confirm"]:
+        confirm()
+    else:
+        launch()

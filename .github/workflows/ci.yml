@@ -114,13 +114,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # systemd provides the offline `systemctl --root=... enable` install.sh runs.
-      - run: apt-get update && apt-get install -y --no-install-recommends rsync python3 systemd
+      - run: apt-get update && apt-get install -y --no-install-recommends rsync python3 systemd curl
       - name: Stub uv (this check never needs a real one)
         run: |
           mkdir -p /tmp/stub-bin
           version="$(python3 -c 'import json; print(json.load(open("platform/manifest.json"))["owns"]["external_binaries"][0]["version"])')"
           printf '#!/bin/sh\necho uv %s\n' "$version" >"$PALMIMO_UV_SOURCE"
           chmod +x "$PALMIMO_UV_SOURCE"
+
+      - name: Stub Collector for offline tree convergence
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib
+          import json
+          import pathlib
+          import tarfile
+
+          path = pathlib.Path("platform/manifest.json")
+          manifest = json.loads(path.read_text())
+          entry = next(e for e in manifest["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-k8s")
+          stub = pathlib.Path("/tmp/stub-bin/otelcol-k8s")
+          stub.write_text(f"#!/bin/sh\necho otelcol-k8s version {entry['version']}\n")
+          stub.chmod(0o755)
+          archive = pathlib.Path("/tmp/stub-bin/otelcol.tar.gz")
+          with tarfile.open(archive, "w:gz") as tar:
+              tar.add(stub, arcname="otelcol-k8s")
+          entry["url"] = archive.as_uri()
+          entry["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+          path.write_text(json.dumps(manifest))
+          PYTHON
 
       - name: Fresh install converges and verifies clean
         env:
@@ -186,3 +208,18 @@ jobs:
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/apps")" = 1234:1235 ]
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/uv-cache")" = 1234:1235 ]
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/platform/current")" = 1234:1234 ]
+
+  otelcol_config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Collector configuration with the pinned release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; m=json.load(open("platform/manifest.json")); print(next(e["version"] for e in m["owns"]["external_binaries"] if e["path"] == "usr/local/bin/otelcol-k8s"))')"
+          archive="otelcol-k8s_${version}_linux_amd64.tar.gz"
+          curl -fLsS "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${version}/${archive}" -o "$RUNNER_TEMP/$archive"
+          echo "e07a857b3e6db1d08c909741e28db7f2e3e0657736e30c67e31432d8d535f508  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" otelcol-k8s
+          "$RUNNER_TEMP/otelcol-k8s" validate --config=platform/files/usr/lib/palmimo/otelcol/config.yaml

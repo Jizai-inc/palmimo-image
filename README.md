@@ -410,3 +410,131 @@ never adopt an unrecorded device automatically. After intentionally removing or 
 stop display users and remove `state.json` to forget its identity. To disable boot
 updates, create `/etc/palmimo/display-firmware.disabled`; platform verification
 checks the unit file, not whether the unit is enabled.
+
+### OpenTelemetry Collector
+
+Platform 11 installs and enables `palmimo-otelcol.service` on new images and
+existing devices. The pinned `otelcol-k8s` 0.166.0 accepts OTLP/HTTP
+(including JSON) at `127.0.0.1:4318`; health checks listen on `127.0.0.1:13133`.
+By default it only records app-supplied traces, logs and metrics as JSON Lines
+in `/var/log/palmimo/telemetry/`. It does not collect host metrics (CPU, memory,
+etc.); it adds identifiers such as `host.name` and does not export to a remote
+service. Each signal rotates at 32 MB with eight backups and
+14-day retention (about 0.9 GB total). CPU is capped at 25%, with memory
+pressure at 256 MiB and a hard limit of 320 MiB. `MemoryHigh` and `MemoryMax`
+require the memory cgroup controller. Platform installation appends
+`cgroup_enable=memory` to `/boot/firmware/cmdline.txt` when that file exists;
+this takes effect on the next reboot.
+
+The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
+JSON at `/var/lib/palmimo/otelcol/config.yaml`. The Python 3 launcher accepts
+it only when it is readable, parses as JSON, passes the path rules below and
+passes Collector validation. Otherwise it uses the default with reason
+`missing`, `unreadable`, `invalid` or `validate_timeout` (validation exceeded
+30 seconds). Platform updates and verification leave Portal's configuration alone.
+
+Portal configurations may only contain `receivers`, `processors`, `exporters`,
+`extensions` and `service`. Allowed component types (with optional `/name`) are:
+receivers `otlp` and `host_metrics`; processors `memory_limiter`,
+`resource_detection` and `batch`; exporters `file` and `otlp_http`; extensions
+`health_check` and `file_storage`. A health check endpoint of
+`127.0.0.1:13133` is required. `service.telemetry` may only configure `metrics`.
+Keys containing `::` and string values containing unescaped `${` are rejected
+before Collector validation. Escaped literals such as `$${env:HOME}` are allowed.
+These checks prevent Collector key expansion and configuration providers from
+bypassing the path checks or changing the meaning of the saved snapshot.
+
+File exporter paths must be below `/var/log/palmimo/telemetry/`; file storage
+`directory` and `compaction.directory` must be below
+`/var/lib/palmimo/otelcol-state/queue/`. Paths containing `..` or symlinks that
+escape these directories are rejected. The launcher creates file exporter
+parent directories with mode 0750. Collector creates its queue directories;
+Portal configurations must enable `create_directory` for file storage.
+
+The selected bytes are copied to `/run/palmimo-otelcol/config.yaml` (0640),
+and Collector starts with that copy. The launcher atomically writes
+`/run/palmimo-otelcol/status.json` (0644) with `source` (`portal` or `default`),
+`reason` (null for Portal), the copy's `sha256`, and systemd's `invocation_id`
+(null outside systemd). If the launcher encounters an internal exception,
+it logs one line and starts Collector directly with the default configuration.
+Normal selection logs `source` and `reason` on one stderr line; validation
+stderr is passed through to the journal. Validation timeouts retain status.json
+with `source: default` and `reason: validate_timeout`.
+
+The unit keeps disk queues in `/var/lib/palmimo/otelcol-state/queue/` under a
+0750 state directory: Portal (`user`, in the `palmimo-otelcol` group) must be
+able to look up the queue paths when it runs `otelcol-k8s validate` on a
+configuration it is about to write. After startup, `confirm` waits up to 45 seconds for the
+health check. For a healthy Portal configuration it removes unused queue
+directories belonging to removed destinations. It preserves every configured
+storage and compaction directory, including their containing queue directory.
+Default configuration, missing health or unconfirmed status leaves queues alone.
+Cleanup never removes local records in `/var/log/palmimo/telemetry/`, including
+records from removed destinations. Cleanup errors do not fail service startup.
+A health timeout logs one line and leaves status.json unchanged. The unit allows
+90 seconds for startup and cleanup.
+
+Portal's `user` account can read telemetry through the dedicated
+`palmimo-otelcol` group and can start, stop, restart or reset-failed only this
+Collector unit through its Collector polkit rule.
+Portal must write its configuration with group read permission (0640 or broader)
+so the setgid directory's inherited `palmimo-otelcol` group can read it.
+Portal is granted only start, stop, restart and reset-failed; each platform install
+enables and restarts Collector, so persistent stopping needs a separate Portal design.
+Verification does not check whether Collector is running; use the health check
+at `127.0.0.1:13133`.
+
+RC device checks: before reboot, record `/proc/cmdline`; installing the boot
+argument does not change the running kernel. After reboot, confirm `memory`
+is present in `/sys/fs/cgroup/cgroup.controllers` and inspect
+`systemctl show palmimo-otelcol.service -p MemoryMax -p MemoryCurrent`.
+`MemoryMax` should be 335544320 bytes (320 MiB); also record idle `MemoryCurrent`.
+The Go runtime uses `GOMEMLIMIT=200MiB`.
+
+### Upgrading Collector
+
+Update the `otelcol-k8s` version, arm64 archive SHA-256 and URL in the manifest,
+and its amd64 archive SHA-256 in `ci.yml`. Bump the platform version. Download
+both release archives and verify their SHA-256 against the upstream release
+checksums before running `--version` and `validate` with the new binaries.
+Download the arm64 `.tar.gz.sbom.json` release asset and compare its SHA-256
+with the release checksum before replacing both `sbom.spdx.json` copies under
+`platform/files/usr/share/doc/palmimo-otelcol/` and
+`files/boot/firmware/licenses/otelcol/`. Check its SPDX version, package list
+and license declarations, and update the LICENSE from the matching
+`opentelemetry-collector-releases` tag. For 0.166.0 the SPDX 2.3 SBOM lists
+527 packages and its SHA-256 is
+`589078e3c16b3bb5818b5d88262d325376090703b242610449fb00ac5037c905`.
+Regenerate `THIRD_PARTY_NOTICES.txt` with Go installed and network access:
+
+```bash
+uv run tools/generate_otelcol_notices.py \
+  --sbom platform/files/usr/share/doc/palmimo-otelcol/sbom.spdx.json \
+  --out platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt
+cp platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt \
+  files/boot/firmware/licenses/otelcol/THIRD_PARTY_NOTICES.txt
+```
+
+Go downloads use `https://proxy.golang.org` and `sum.golang.org`, clearing
+`GOFLAGS`, `GONOSUMDB`, `GONOSUMCHECK`, `GOPRIVATE` and `GOINSECURE` in the child
+environment; the caller's GOPATH remains available. The tool searches each module
+recursively, excluding hidden directories and directories whose names contain
+`testdata` (case-insensitive). It collects LICENSE, LICENCE, COPYING and COPYRIGHT
+files and every file under LICENSES directories, groups byte-identical texts,
+and retains each NOTICE and PATENTS file. Each attribution identifies the
+`module@version / relative/path`. Modules listed in
+`oss-otelcol-license-missing-allow.txt` as exact `module@version` entries with
+reviewed reasons after `#` are not downloaded; their reasons are included as
+license text exceptions. The distribution's generated main module is covered by
+the bundled LICENSE. Unlisted download failures or missing license texts fail
+generation; parent directories are not searched. Allow entries absent from the
+SBOM also fail generation and must be reviewed when updating dependencies.
+Review the generated file and both copies before shipping. The contract test
+checks the manifest archive checksum against the SBOM, byte equality of both
+SBOM and notice copies, the header's SBOM checksum, and the module inventory. The header records the source SBOM's byte-level SHA-256, so changing
+SBOM formatting or package order changes that checksum while notice order stays
+stable.
+
+The bundled license is Apache-2.0; dependency license texts and notices are in
+`THIRD_PARTY_NOTICES.txt`. Sources for MPL-2.0 dependencies are available from
+the upstream tags identified by the SBOM's package versions.

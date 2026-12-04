@@ -1,0 +1,32 @@
+[Unit]
+Description=Palmimo OpenTelemetry Collector
+After=network.target
+ConditionPathExists=/usr/local/bin/otelcol-k8s
+
+[Service]
+User=palmimo-otelcol
+Group=palmimo-otelcol
+ExecStart=/usr/lib/palmimo/otelcol-launch
+ExecStartPost=/usr/lib/palmimo/otelcol-launch confirm
+TimeoutStartSec=90
+StateDirectory=palmimo/otelcol-state
+StateDirectoryMode=0750
+RuntimeDirectory=palmimo-otelcol
+RuntimeDirectoryMode=0755
+LogsDirectory=palmimo/telemetry
+LogsDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+Nice=10
+CPUQuota=25%
+MemoryHigh=256M
+MemoryMax=320M
+Environment=GOMEMLIMIT=200MiB
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
