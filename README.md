@@ -462,7 +462,9 @@ stderr is passed through to the journal. Validation timeouts retain status.json
 with `source: default` and `reason: validate_timeout`.
 
 The unit keeps disk queues in `/var/lib/palmimo/otelcol-state/queue/` under a
-0700 state directory. After startup, `confirm` waits up to 45 seconds for the
+0750 state directory: Portal (`user`, in the `palmimo-otelcol` group) must be
+able to look up the queue paths when it runs `otelcol-k8s validate` on a
+configuration it is about to write. After startup, `confirm` waits up to 45 seconds for the
 health check. For a healthy Portal configuration it removes unused queue
 directories belonging to removed destinations. It preserves every configured
 storage and compaction directory, including their containing queue directory.

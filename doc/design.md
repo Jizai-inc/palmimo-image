@@ -844,7 +844,7 @@ RuntimeDirectory は `palmimo-otelcol`、0755。Portal 用ディレクトリは
 `user:palmimo-otelcol`、2750 で用意し、設定ファイル自体は所有一覧に入れない。
 Portal の設定生成は基盤の範囲外。
 
-送信待ちは StateDirectory `palmimo/otelcol-state`（0700）の
+送信待ちは StateDirectory `palmimo/otelcol-state`（0750。Portal が書く前の設定を `user` で validate するとき、送信待ちの場所を stat できる必要がある）の
 `queue/<送り先 id>/` に置く。ExecStartPost の `otelcol-launch confirm` は
 health を最大 45 秒待ち、正常かつ status の invocation と写しのハッシュが一致する
 Portal 設定のときだけ、設定のどの file storage にも使われていない直下の
