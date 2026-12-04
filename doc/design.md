@@ -814,6 +814,21 @@ Python 3（標準ライブラリだけ）の launcher は、Portal が生成す�
 Collector の validate を通るときだけ採用する。無ければ `missing`、読めなければ
 `unreadable`、JSON・場所・validate が不正なら `invalid` として、基盤所有の
 `/usr/lib/palmimo/otelcol/config.yaml` を使う。
+validate が 30 秒で時間切れになれば `validate_timeout` として、既定の設定で
+status.json を書いて起動する。選択した `source` と `reason` は stderr に 1 行出し、
+validate の stderr は journal に継承する。
+
+Portal 設定のトップレベルは receivers・processors・exporters・extensions・service
+だけを許可する。部品型（`<型>` または `<型>/<名前>`）は、receivers が
+`otlp`・`host_metrics`、processors が `memory_limiter`・`resource_detection`・`batch`、
+exporters が `file`・`otlp_http`、extensions が `health_check`・`file_storage` に限る。
+health_check は必須で、endpoint は `127.0.0.1:13133` に固定する。
+`service.telemetry` は `metrics` 以外を拒否する。すべてのキーを再帰的に調べて
+`::` を拒否し、すべての文字列値でエスケープされていない `${` を拒否する。
+`$${env:HOME}` のように `$$` でエスケープした文字列は許可する。
+Collector によるキーや値の展開で場所の検査や写しのハッシュを迂回させないため、
+これらは validate より先に検査する。
+
 file exporter の `path` は `/var/log/palmimo/telemetry/` の下、
 `file_storage` の `directory` と `compaction.directory` は
 `/var/lib/palmimo/otelcol-state/queue/` の下に限定する。`..` と、正規化後に
@@ -835,7 +850,9 @@ health を最大 45 秒待ち、正常かつ status の invocation と写しの�
 Portal 設定のときだけ、設定のどの file storage にも使われていない直下の
 ディレクトリを削除する。compaction の置き場所と、使う場所の祖先も残す。
 既定の設定・health の時間切れ・確認不能な status では削除しない。
+health の時間切れはログを 1 行出し、status.json は変えない。
 削除の例外はログに出して続け、confirm は常に成功で終了する。
+TimeoutStartSec は掃除の時間も見込んで 90 秒とする。
 ローカル記録 `/var/log/palmimo/telemetry/` は、外した送り先の分も含めて一切消さない。
 ログは systemd の LogsDirectory で作る。ディレクトリ 0750 と
 palmimo-otelcol グループで、user が読める。

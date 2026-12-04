@@ -1888,17 +1888,30 @@ def collector_launch(tmp_path: Path) -> tuple[dict[str, str], Path]:
         (root / directory).mkdir(parents=True)
     (root / "usr/lib/palmimo/otelcol/config.yaml").write_text("default: yaml\n")
     binary = root / "usr/local/bin/otelcol-k8s"
-    binary.write_text('#!/bin/sh\nif [ "$1" = validate ]; then exit "${VALIDATE_STATUS:-0}"; fi\nprintf "%s\\n" "$@"\n')
+    binary.write_text(
+        '#!/bin/sh\nif [ "$1" = validate ]; then\n'
+        'printf "%s\\n" "$2" >> "$VALIDATION_CALLS"\n'
+        'exit "${VALIDATE_STATUS:-0}"\nfi\n'
+        'cat "${1#--config=}" > "$EXEC_CONFIG"\n'
+        'printf "%s\\n" "$@"\n'
+    )
     binary.chmod(0o755)
-    return {**os.environ, "PALMIMO_OTELCOL_ROOT": str(root), "INVOCATION_ID": "test-invocation"}, root
+    return {
+        **os.environ,
+        "PALMIMO_OTELCOL_ROOT": str(root),
+        "INVOCATION_ID": "test-invocation",
+        "VALIDATION_CALLS": str(root / "validation-calls"),
+        "EXEC_CONFIG": str(root / "exec-config"),
+    }, root
 
 
-def _launch_collector(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+def _launch_collector(env: dict[str, str], *args: str, umask: int = 0o027) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-I", str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), *args],
         env=env,
         capture_output=True,
         text=True,
+        umask=umask,
     )
 
 
@@ -1922,8 +1935,9 @@ def _launch_collector(env: dict[str, str], *args: str) -> subprocess.CompletedPr
     ],
 )
 @pytest.mark.parametrize("invocation", [True, False])
+@pytest.mark.parametrize("umask", [0o027, 0o077])
 def test_collector_launcher_selects_config(
-    collector_launch: tuple[dict[str, str], Path], candidate: str, invocation: bool
+    collector_launch: tuple[dict[str, str], Path], candidate: str, invocation: bool, umask: int
 ) -> None:
     env, root = collector_launch
     if not invocation:
@@ -1934,10 +1948,11 @@ def test_collector_launcher_selects_config(
     document: dict = {
         "exporters": {"file": {"path": str(logs / "local/log.jsonl")}},
         "extensions": {
+            "health_check": {"endpoint": "127.0.0.1:13133"},
             "file_storage/remote": {
                 "directory": str(queue / "remote"),
                 "compaction": {"directory": str(queue / "compact")},
-            }
+            },
         },
     }
     if candidate == "outside":
@@ -1965,7 +1980,7 @@ def test_collector_launcher_selects_config(
         )
     if candidate == "permission":
         config.chmod(0o000)
-    result = _launch_collector(env)
+    result = _launch_collector(env, umask=umask)
     assert result.returncode == 0, result.stderr
     snapshot = root / "run/palmimo-otelcol/config.yaml"
     status = root / "run/palmimo-otelcol/status.json"
@@ -1985,28 +2000,201 @@ def test_collector_launcher_selects_config(
     assert result.stdout.strip() == f"--config={snapshot}"
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "top-colon",
+        "nested-colon",
+        "storage-colon",
+        "list-colon",
+        "file-provider",
+        "env-provider",
+        "list-provider",
+        "odd-dollars",
+        "escaped-provider",
+        "even-dollars",
+        "receiver",
+        "processor",
+        "exporter",
+        "extension",
+        "connector",
+        "telemetry-logs",
+        "health-missing",
+        "health-endpoint-missing",
+        "health-endpoint-wrong",
+        "allowed-types",
+        "named-types",
+    ],
+)
+def test_collector_launcher_restricts_portal_config(
+    collector_launch: tuple[dict[str, str], Path], mutation: str
+) -> None:
+    env, root = collector_launch
+    config: dict = {
+        "receivers": {"otlp": {"protocols": {"http": {"endpoint": "127.0.0.1:4318"}}}},
+        "processors": {"batch": {}},
+        "exporters": {"file/a": {"path": str(root / "var/log/palmimo/telemetry/a.jsonl")}},
+        "extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}},
+        "service": {
+            "extensions": ["health_check"],
+            "telemetry": {"metrics": {"level": "none"}},
+            "pipelines": {"logs": {"receivers": ["otlp"], "processors": ["batch"], "exporters": ["file/a"]}},
+        },
+    }
+    if mutation == "top-colon":
+        config["exporters::file/a::path"] = "/out/x"
+    elif mutation == "nested-colon":
+        config["exporters"] = {"file::path": "/out/x"}
+    elif mutation == "storage-colon":
+        config["extensions::file_storage/q"] = {"directory": str(root / "var/lib/palmimo/otelcol-state/queue/q")}
+    elif mutation == "list-colon":
+        config["processors"]["resource_detection"] = {"attributes": [{"nested::key": "value"}]}
+    elif mutation in ("file-provider", "env-provider", "odd-dollars", "escaped-provider", "even-dollars"):
+        token = {
+            "file-provider": "${file:/out/config}",
+            "env-provider": "${env:HOME}",
+            "odd-dollars": "$$${env:HOME}",
+            "escaped-provider": "$${env:HOME}",
+            "even-dollars": "$$$${env:HOME}",
+        }[mutation]
+        config["exporters"]["file/a"]["path"] += token
+    elif mutation == "list-provider":
+        config["processors"]["resource_detection"] = {"detectors": ["${env:DETECTOR}"]}
+    elif mutation in ("receiver", "processor", "exporter", "extension"):
+        section = {
+            "receiver": "receivers",
+            "processor": "processors",
+            "exporter": "exporters",
+            "extension": "extensions",
+        }[mutation]
+        config[section]["unknown/component"] = {}
+    elif mutation == "connector":
+        config["connectors"] = {"unknown/component": {}}
+    elif mutation == "telemetry-logs":
+        config["service"]["telemetry"]["logs"] = {"output_paths": ["/out/x"]}
+    elif mutation == "health-missing":
+        config["extensions"] = {}
+    elif mutation == "health-endpoint-missing":
+        config["extensions"]["health_check"] = {}
+    elif mutation == "health-endpoint-wrong":
+        config["extensions"]["health_check"]["endpoint"] = "0.0.0.0:13133"
+    elif mutation in ("allowed-types", "named-types"):
+        suffix = "/named" if mutation == "named-types" else ""
+        config = {
+            "receivers": {name + suffix: {} for name in ("otlp", "host_metrics")},
+            "processors": {name + suffix: {} for name in ("memory_limiter", "resource_detection", "batch")},
+            "exporters": {
+                "file" + suffix: {"path": str(root / "var/log/palmimo/telemetry/a.jsonl")},
+                "otlp_http" + suffix: {},
+            },
+            "extensions": {
+                "health_check" + suffix: {"endpoint": "127.0.0.1:13133"},
+                "file_storage" + suffix: {"directory": str(root / "var/lib/palmimo/otelcol-state/queue/q")},
+            },
+        }
+    candidate = root / "var/lib/palmimo/otelcol/config.yaml"
+    candidate.write_text(json.dumps(config))
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    status = json.loads((root / "run/palmimo-otelcol/status.json").read_bytes())
+    accepted = mutation in ("escaped-provider", "even-dollars", "allowed-types", "named-types")
+    assert status["source"] == ("portal" if accepted else "default")
+    assert status["reason"] == (None if accepted else "invalid")
+    assert Path(env["VALIDATION_CALLS"]).exists() == accepted
+    expected = candidate if accepted else root / "usr/lib/palmimo/otelcol/config.yaml"
+    assert Path(env["EXEC_CONFIG"]).read_bytes() == expected.read_bytes()
+    assert result.stdout.strip() == f"--config={root / 'run/palmimo-otelcol/config.yaml'}"
+
+
+def test_collector_launcher_records_validate_timeout(
+    collector_launch: tuple[dict[str, str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, root = collector_launch
+    (root / "var/lib/palmimo/otelcol/config.yaml").write_text(
+        json.dumps({"extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}}})
+    )
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["otelcol-launch"])
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise subprocess.TimeoutExpired("otelcol-k8s", 30)
+
+    class ExecutedError(Exception):
+        pass
+
+    def execute(binary: Path, args: list[str]) -> None:
+        subprocess.check_call([str(binary), *args[1:]])
+        raise ExecutedError
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(os, "execv", execute)
+    with pytest.raises(ExecutedError):
+        runpy.run_path(str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), run_name="__main__")
+    snapshot = root / "run/palmimo-otelcol/config.yaml"
+    default = root / "usr/lib/palmimo/otelcol/config.yaml"
+    assert snapshot.read_bytes() == default.read_bytes()
+    assert Path(env["EXEC_CONFIG"]).read_bytes() == default.read_bytes()
+    assert json.loads((root / "run/palmimo-otelcol/status.json").read_bytes()) == {
+        "source": "default",
+        "reason": "validate_timeout",
+        "sha256": hashlib.sha256(default.read_bytes()).hexdigest(),
+        "invocation_id": "test-invocation",
+    }
+
+
 @pytest.mark.parametrize("failure", ["snapshot", "status", "mkdir"])
 def test_collector_launcher_falls_back_on_exception(
-    collector_launch: tuple[dict[str, str], Path], failure: str
+    collector_launch: tuple[dict[str, str], Path], failure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env, root = collector_launch
     runtime = root / "run/palmimo-otelcol"
+    status = runtime / "status.json"
+    status.write_text("{}{not current status}")
     if failure == "mkdir":
+        status.unlink()
         runtime.rmdir()
         runtime.write_text("blocked")
-    else:
-        (runtime / ("config.yaml" if failure == "snapshot" else "status.json")).mkdir()
-    result = _launch_collector(env)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"--config={root / 'usr/lib/palmimo/otelcol/config.yaml'}"
+    elif failure == "snapshot":
+        (runtime / "config.yaml").mkdir()
+    replace = os.replace
+
+    def replace_file(source: str, destination: Path) -> None:
+        if failure == "status" and destination == status:
+            raise PermissionError("status write failed")
+        replace(source, destination)
+
+    executed: list[list[str]] = []
+
+    def execute(binary: Path, args: list[str]) -> None:
+        executed.append(args)
+        subprocess.check_call([str(binary), *args[1:]])
+        raise SystemExit(0)
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["otelcol-launch"])
+    monkeypatch.setattr(os, "replace", replace_file)
+    monkeypatch.setattr(os, "execv", execute)
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), run_name="__main__")
+    assert result.value.code == 0
+    default = root / "usr/lib/palmimo/otelcol/config.yaml"
+    assert executed == [[str(root / "usr/local/bin/otelcol-k8s"), f"--config={default}"]]
+    assert Path(env["EXEC_CONFIG"]).read_bytes() == default.read_bytes()
+    assert not status.exists()
 
 
-def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[str, str], Path]) -> None:
+@pytest.mark.parametrize("umask", [0o027, 0o077])
+def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[str, str], Path], umask: int) -> None:
     env, root = collector_launch
     logs = root / "var/log/palmimo/telemetry"
-    config = {"exporters": {"file/traces": {"path": str(logs / "destination/nested/traces.jsonl")}}}
+    config = {
+        "exporters": {"file/traces": {"path": str(logs / "destination/nested/traces.jsonl")}},
+        "extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}},
+    }
     (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
-    result = _launch_collector(env)
+    result = _launch_collector(env, umask=umask)
     assert result.returncode == 0, result.stderr
     for directory in (logs / "destination", logs / "destination/nested"):
         assert directory.is_dir()
@@ -2031,14 +2219,15 @@ def test_collector_confirm_cleans_only_unused_queues(
     (queue / "link").symlink_to(logs, target_is_directory=True)
     config = {
         "extensions": {
+            "health_check": {"endpoint": "127.0.0.1:13133"},
             "file_storage": {
                 "directory": str(queue / "used/nested"),
                 "compaction": {"directory": str(queue / "compact")},
-            }
+            },
         }
     }
     if state == "no-storage":
-        config = {}
+        config = {"extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}}}
     (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
     assert _launch_collector(env).returncode == 0
     status_path = root / "run/palmimo-otelcol/status.json"
@@ -2068,26 +2257,30 @@ def test_collector_confirm_cleans_only_unused_queues(
         def close(self) -> None:
             pass
 
-    remove = shutil.rmtree
-
-    failed_deletion: list[Path] = []
-
-    def remove_queue(path: Path) -> None:
-        if not failed_deletion:
-            failed_deletion.append(path)
-            raise PermissionError("blocked")
-        remove(path)
-
     if state == "delete-error":
-        monkeypatch.setattr(shutil, "rmtree", remove_queue)
+        (queue / "blocked").chmod(0o500)
+        try:
+            (queue / "blocked/data").unlink()
+        except PermissionError:
+            pass
+        else:
+            (queue / "blocked/data").write_text("blocked")
+            pytest.skip("filesystem permissions do not prevent deletion")
     monkeypatch.setattr(http.client, "HTTPConnection", Health)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("PALMIMO_OTELCOL_CONFIRM_TIMEOUT", "0.01")
     monkeypatch.setattr(sys, "argv", ["otelcol-launch", "confirm"])
-    runpy.run_path(str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), run_name="__main__")
+    before_status = status_path.read_bytes()
+    try:
+        runpy.run_path(str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), run_name="__main__")
+    finally:
+        if state == "delete-error":
+            (queue / "blocked").chmod(0o700)
+    assert status_path.read_bytes() == before_status
     if state == "delete-error":
-        assert [path for path in (queue / "unused", queue / "blocked") if path.exists()] == failed_deletion
+        assert (queue / "blocked/data").exists()
+        assert not (queue / "unused").exists()
     else:
         assert (queue / "unused").exists() == (state not in ("portal", "no-storage"))
     assert (queue / "used/nested/data").exists() == (state != "no-storage")

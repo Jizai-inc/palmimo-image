@@ -430,8 +430,19 @@ The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
 JSON at `/var/lib/palmimo/otelcol/config.yaml`. The Python 3 launcher accepts
 it only when it is readable, parses as JSON, passes the path rules below and
 passes Collector validation. Otherwise it uses the default with reason
-`missing`, `unreadable` or `invalid`. Platform updates and verification leave
-Portal's configuration alone.
+`missing`, `unreadable`, `invalid` or `validate_timeout` (validation exceeded
+30 seconds). Platform updates and verification leave Portal's configuration alone.
+
+Portal configurations may only contain `receivers`, `processors`, `exporters`,
+`extensions` and `service`. Allowed component types (with optional `/name`) are:
+receivers `otlp` and `host_metrics`; processors `memory_limiter`,
+`resource_detection` and `batch`; exporters `file` and `otlp_http`; extensions
+`health_check` and `file_storage`. A health check endpoint of
+`127.0.0.1:13133` is required. `service.telemetry` may only configure `metrics`.
+Keys containing `::` and string values containing unescaped `${` are rejected
+before Collector validation. Escaped literals such as `$${env:HOME}` are allowed.
+These checks prevent Collector key expansion and configuration providers from
+bypassing the path checks or changing the meaning of the saved snapshot.
 
 File exporter paths must be below `/var/log/palmimo/telemetry/`; file storage
 `directory` and `compaction.directory` must be below
@@ -446,6 +457,9 @@ and Collector starts with that copy. The launcher atomically writes
 `reason` (null for Portal), the copy's `sha256`, and systemd's `invocation_id`
 (null outside systemd). If the launcher encounters an internal exception,
 it logs one line and starts Collector directly with the default configuration.
+Normal selection logs `source` and `reason` on one stderr line; validation
+stderr is passed through to the journal. Validation timeouts retain status.json
+with `source: default` and `reason: validate_timeout`.
 
 The unit keeps disk queues in `/var/lib/palmimo/otelcol-state/queue/` under a
 0700 state directory. After startup, `confirm` waits up to 45 seconds for the
@@ -455,6 +469,8 @@ storage and compaction directory, including their containing queue directory.
 Default configuration, missing health or unconfirmed status leaves queues alone.
 Cleanup never removes local records in `/var/log/palmimo/telemetry/`, including
 records from removed destinations. Cleanup errors do not fail service startup.
+A health timeout logs one line and leaves status.json unchanged. The unit allows
+90 seconds for startup and cleanup.
 
 Portal's `user` account can read telemetry through the dedicated
 `palmimo-otelcol` group and can start, stop, restart or reset-failed only this
