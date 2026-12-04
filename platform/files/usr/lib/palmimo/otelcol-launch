@@ -25,7 +25,8 @@ def log(error: object) -> None:
 
 def confined(value: str, root: Path) -> Path:
     path = Path(value)
-    if not path.is_absolute() or ".." in path.parts:
+    # The Collector turns "$$" into "$"; a "$" would make the path it uses differ from this one.
+    if "$" in value or not path.is_absolute() or ".." in path.parts:
         raise ValueError("invalid storage path")
     if not path.is_relative_to(root) or path == root:
         raise ValueError("storage path outside allowed directory")

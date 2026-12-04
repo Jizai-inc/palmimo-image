@@ -2013,6 +2013,8 @@ def test_collector_launcher_selects_config(
         "odd-dollars",
         "escaped-provider",
         "even-dollars",
+        "path-dollars",
+        "queue-dollars",
         "receiver",
         "processor",
         "exporter",
@@ -2057,7 +2059,14 @@ def test_collector_launcher_restricts_portal_config(
             "escaped-provider": "$${env:HOME}",
             "even-dollars": "$$$${env:HOME}",
         }[mutation]
-        config["exporters"]["file/a"]["path"] += token
+        if mutation in ("escaped-provider", "even-dollars"):
+            config["exporters"]["otlp_http/b"] = {"headers": {"x": token}}
+        else:
+            config["exporters"]["file/a"]["path"] += token
+    elif mutation == "path-dollars":
+        config["exporters"]["file/a"]["path"] = str(root / "var/log/palmimo/telemetry/a$$b.jsonl")
+    elif mutation == "queue-dollars":
+        config["extensions"]["file_storage/q"] = {"directory": str(root / "var/lib/palmimo/otelcol-state/queue/q$$b")}
     elif mutation == "list-provider":
         config["processors"]["resource_detection"] = {"detectors": ["${env:DETECTOR}"]}
     elif mutation in ("receiver", "processor", "exporter", "extension"):
