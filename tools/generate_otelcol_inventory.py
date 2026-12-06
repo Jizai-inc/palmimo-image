@@ -47,6 +47,8 @@ WEAVER_MEMBER = "weaver-aarch64-unknown-linux-gnu/weaver"
 
 GRPC_PORT = 4317
 ADMIN_PORT = 8080
+# Weaver also opens an OTLP/HTTP listener, on 4318 by default: the port a robot's own Collector holds.
+HTTP_PORT = 14318
 
 # compression: none because infer's gRPC listener does not accept gzip, the exporter's default.
 # Every scraper takes its default settings, as in Portal.
@@ -200,6 +202,8 @@ def infer_registry(
             "127.0.0.1",
             "--otlp-grpc-port",
             str(GRPC_PORT),
+            "--otlp-http-port",
+            str(HTTP_PORT),
             "--admin-port",
             str(ADMIN_PORT),
             "--inactivity-timeout",
