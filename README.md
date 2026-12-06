@@ -491,6 +491,20 @@ is present in `/sys/fs/cgroup/cgroup.controllers` and inspect
 `MemoryMax` should be 335544320 bytes (320 MiB); also record idle `MemoryCurrent`.
 The Go runtime uses `GOMEMLIMIT=200MiB`.
 
+### Collector host-metric inventory
+
+`platform/otelcol-inventory.json` lists what the pinned Collector emits when Portal
+turns on host metrics: each metric's name, instrument, unit and attribute keys, the
+attribute types, and the resource attributes (`host.name`, `os.type`). Names, units
+and attribute keys change with the Collector version, and ClickHouse tables,
+dashboards and alerts depend on them. The `otelcol_inventory` CI job runs the pinned
+release on an arm64 runner with `weaver registry infer`, reduces the result with
+`tools/generate_otelcol_inventory.py` (observed values are dropped so runs agree),
+and fails when the committed file differs. The hardware scraper reads the hwmon tree
+in `tests/fixtures/otelcol-hwmon/` (a Raspberry Pi 5) through `HOST_SYS`, so
+`hw.temperature` is part of the inventory on any runner. The scraper list mirrors
+Portal's; a scraper added there needs the same entry in the tool.
+
 ### Upgrading Collector
 
 Update the `otelcol-k8s` version, arm64 archive SHA-256 and URL in the manifest,
@@ -505,6 +519,11 @@ and license declarations, and update the LICENSE from the matching
 `opentelemetry-collector-releases` tag. For 0.166.0 the SPDX 2.3 SBOM lists
 527 packages and its SHA-256 is
 `589078e3c16b3bb5818b5d88262d325376090703b242610449fb00ac5037c905`.
+When the CI `otelcol_inventory` job fails on the version bump, download its
+`otelcol-inventory` artifact, replace `platform/otelcol-inventory.json` with it, read the
+diff (removed or renamed metrics, changed units, instruments or attribute keys) and
+tell whoever owns the downstream tables, dashboards and alerts before merging.
+
 Regenerate `THIRD_PARTY_NOTICES.txt` with Go installed and network access:
 
 ```bash

@@ -223,3 +223,23 @@ jobs:
           echo "e07a857b3e6db1d08c909741e28db7f2e3e0657736e30c67e31432d8d535f508  $RUNNER_TEMP/$archive" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" otelcol-k8s
           "$RUNNER_TEMP/otelcol-k8s" validate --config=platform/files/usr/lib/palmimo/otelcol/config.yaml
+
+  # The committed inventory is what the pinned Collector emits. Raising the
+  # otelcol-k8s version changes it, and the diff is what reviewers read.
+  otelcol_inventory:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      - run: uv run python tools/generate_otelcol_inventory.py
+      - name: Inventory matches the committed file
+        run: git diff --exit-code platform/otelcol-inventory.json
+      - name: Keep the generated inventory
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: otelcol-inventory
+          path: platform/otelcol-inventory.json
