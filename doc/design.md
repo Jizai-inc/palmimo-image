@@ -814,6 +814,9 @@ Python 3（標準ライブラリだけ）の launcher は、Portal が生成す�
 Collector の validate を通るときだけ採用する。無ければ `missing`、読めなければ
 `unreadable`、JSON・場所・validate が不正なら `invalid` として、基盤所有の
 `/usr/lib/palmimo/otelcol/config.yaml` を使う。
+既定の設定も JSON（YAML としても有効）とし、ファイル名と Collector への渡し方は
+共通にする。既定の batch の `send_batch_max_size: 1024` は、file exporter が
+ファイルサイズ上限を超える 1 回の書き込みを拒否するために設けている。
 validate が 30 秒で時間切れになれば `validate_timeout` として、既定の設定で
 status.json を書いて起動する。選択した `source` と `reason` は stderr に 1 行出し、
 validate の stderr は journal に継承する。
@@ -835,9 +838,23 @@ file exporter の `path` は `/var/log/palmimo/telemetry/` の下、
 範囲外へ出る symlink は拒否する。file exporter の親ディレクトリは 0750 で作る。
 file storage は Portal が `create_directory: true` を指定し、Collector が作る。
 
-採用した設定の写し `/run/palmimo-otelcol/config.yaml`（0640）を validate と
+launcher は validate の前に、Portal・既定のどちらの設定でも全 pipeline の
+processors の先頭へ専用の `resource/palmimo_versions` を追加する。
+`palmimo.portal.version` は systemd の任意の EnvironmentFile
+`/var/lib/palmimo/otelcol/versions.env` の `PALMIMO_PORTAL_VERSION`、
+`palmimo.platform.version` は `/var/lib/palmimo/platform/installed.json` の整数 `version`、
+`palmimo.platform.bundle_sha256` は同ファイルの `bundle_sha256` の先頭 12 文字を使い、
+3 属性とも文字列のリテラルで upsert する。Portal の版は `[0-9A-Za-z.+-]{1,64}`、
+sha は 16 進 64 文字に限り、欠損・不正な値の属性だけを省く。すべて無ければ
+processor を追加しない。Portal の同名 processor は既存の部品型制限で拒否する。
+既定・Portal のどちらも JSON として読み、同じ関数で processor を追加する。
+`install.sh record` は記録を書いたあと、`--root /` かつ systemd 稼働時だけ
+`systemctl try-restart palmimo-otelcol.service` を呼び、更新後の版を読み直させる。
+
+属性追加後の設定の写し `/run/palmimo-otelcol/config.yaml`（0640）を validate と
 起動に使い、`status.json`（0644）を atomic に書く。status は `source`
-（`portal` / `default`）、`reason`（Portal なら null）、写しの `sha256`、
+（`portal` / `default`）、`reason`（Portal なら null）、追加前のファイルの `sha256`、
+写しの `effective_sha256`（confirm での整合性確認に使う）、
 環境変数 `INVOCATION_ID` の `invocation_id`（無ければ null）を持つ。
 launcher 内部で例外が出れば stderr に 1 行出し、既定の設定を直接 exec する。
 RuntimeDirectory は `palmimo-otelcol`、0755。Portal 用ディレクトリは

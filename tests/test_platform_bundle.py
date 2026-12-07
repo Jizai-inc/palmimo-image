@@ -1472,6 +1472,56 @@ def _run_record(root: Path, sha: str) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.parametrize("root", ["/", "/offline"])
+@pytest.mark.parametrize("running_systemd", [True, False])
+def test_record_restarts_active_collector_after_writing_version(
+    tmp_path: Path, root: str, running_systemd: bool
+) -> None:
+    text = INSTALL_SH.read_text()
+    function = text[text.index("do_record() {") : text.index("# --- entry point")]
+    script = r"""
+mkdir() { command mkdir -p "$TEST_ROOT/var/lib/palmimo/platform"; }
+python3() {
+  if [ "$1" = - ]; then
+    shift 2
+    command python3 - "$TEST_ROOT/var/lib/palmimo/platform/installed.json" "$@"
+  else
+    command python3 "$@"
+  fi
+}
+[() {
+  if test "$#" -eq 3 && test "$1" = -d && test "$2" = /run/systemd/system; then
+    test "$RUNNING_SYSTEMD" = yes
+  else
+    builtin [ "$@"
+  fi
+}
+systemctl() {
+  command python3 -c 'import json, os; from pathlib import Path; assert json.loads((Path(os.environ["TEST_ROOT"]) / "var/lib/palmimo/platform/installed.json").read_text())["bundle_sha256"] == "new-bundle"' || return 1
+  printf '%s\n' "$@"
+}
+do_record --root "$RECORD_ROOT" --sha new-bundle
+"""
+    result = subprocess.run(
+        ["bash", "-eu", "-c", function + script],
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "TEST_ROOT": str(tmp_path),
+            "RECORD_ROOT": root,
+            "RUNNING_SYSTEMD": "yes" if running_systemd else "no",
+            "PALMIMO_FAKE_ACCOUNTS": "yes",
+            "MANIFEST_TOOL": str(PLATFORM_DIR / "manifest_tool.py"),
+            "MANIFEST": str(MANIFEST_PATH),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == (
+        ["try-restart", "palmimo-otelcol.service"] if root == "/" and running_systemd else []
+    )
+
+
 # ---------------------------------------------------------------------------
 # repair_root_owned: images built before palmimo-image commit 28fdabb shipped
 # files/ via `rsync -a` from a macOS checkout, leaving these paths owned by a
@@ -1887,11 +1937,14 @@ def collector_launch(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "var/lib/palmimo/otelcol-state/queue",
     ):
         (root / directory).mkdir(parents=True)
-    (root / "usr/lib/palmimo/otelcol/config.yaml").write_text("default: yaml\n")
+    shutil.copyfile(
+        PLATFORM_DIR / "files/usr/lib/palmimo/otelcol/config.yaml", root / "usr/lib/palmimo/otelcol/config.yaml"
+    )
     binary = root / "usr/local/bin/otelcol-k8s"
     binary.write_text(
         '#!/bin/sh\nif [ "$1" = validate ]; then\n'
         'printf "%s\\n" "$2" >> "$VALIDATION_CALLS"\n'
+        'cat "${2#--config=}" > "$VALIDATED_CONFIG"\n'
         'exit "${VALIDATE_STATUS:-0}"\nfi\n'
         'cat "${1#--config=}" > "$EXEC_CONFIG"\n'
         'printf "%s\\n" "$@"\n'
@@ -1902,6 +1955,7 @@ def collector_launch(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "PALMIMO_OTELCOL_ROOT": str(root),
         "INVOCATION_ID": "test-invocation",
         "VALIDATION_CALLS": str(root / "validation-calls"),
+        "VALIDATED_CONFIG": str(root / "validated-config"),
         "EXEC_CONFIG": str(root / "exec-config"),
     }, root
 
@@ -1914,6 +1968,120 @@ def _launch_collector(env: dict[str, str], *args: str, umask: int = 0o027) -> su
         text=True,
         umask=umask,
     )
+
+
+@pytest.mark.parametrize("source", ["portal", "default", "invalid-portal"])
+@pytest.mark.parametrize("indent", [None, 2])
+def test_collector_launcher_prepends_versions_to_every_pipeline(
+    collector_launch: tuple[dict[str, str], Path], source: str, indent: int | None
+) -> None:
+    env, root = collector_launch
+    env["PALMIMO_PORTAL_VERSION"] = "0.3.4-rc5"
+    installed = root / "var/lib/palmimo/platform/installed.json"
+    installed.parent.mkdir()
+    installed.write_text(json.dumps({"version": 11, "bundle_sha256": "abcdef0123456789" * 4}))
+    default = root / "usr/lib/palmimo/otelcol/config.yaml"
+    default.write_text(json.dumps(json.loads(default.read_bytes()), indent=indent))
+    config: dict = {
+        "processors": {"batch": {}},
+        "extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}},
+        "service": {
+            "pipelines": {name: {"processors": ["batch"]} for name in ("traces", "metrics/host", "logs", "logs/extra")}
+        },
+    }
+    candidate = root / "var/lib/palmimo/otelcol/config.yaml"
+    if source == "portal":
+        candidate.write_text(json.dumps(config, indent=indent))
+    elif source == "invalid-portal":
+        config["service"]["pipelines"]["logs"]["processors"] = None
+        candidate.write_text(json.dumps(config, indent=indent))
+    original = (candidate if source == "portal" else default).read_bytes()
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    actual = Path(env["EXEC_CONFIG"]).read_bytes()
+    assert actual == (root / "run/palmimo-otelcol/config.yaml").read_bytes()
+    assert actual == Path(env["VALIDATED_CONFIG"]).read_bytes()
+    effective = json.loads(actual)
+    attributes = effective["processors"]["resource/palmimo_versions"]["attributes"]
+    original_pipelines = json.loads(original)["service"]["pipelines"]
+    assert effective["service"]["pipelines"].keys() == original_pipelines.keys()
+    for name, pipeline in effective["service"]["pipelines"].items():
+        assert pipeline["processors"] == ["resource/palmimo_versions", *original_pipelines[name]["processors"]]
+    assert attributes == [
+        {"key": "palmimo.portal.version", "value": "0.3.4-rc5", "action": "upsert"},
+        {"key": "palmimo.platform.version", "value": "11", "action": "upsert"},
+        {"key": "palmimo.platform.bundle_sha256", "value": "abcdef012345", "action": "upsert"},
+    ]
+    status = json.loads((root / "run/palmimo-otelcol/status.json").read_bytes())
+    assert status["source"] == ("portal" if source == "portal" else "default")
+    assert status["reason"] == {"portal": None, "default": "missing", "invalid-portal": "invalid"}[source]
+    assert status["sha256"] == hashlib.sha256(original).hexdigest()
+    assert status["effective_sha256"] == hashlib.sha256(actual).hexdigest()
+    assert (candidate if source == "portal" else default).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "case,omitted",
+    [
+        ("missing-installed", {"platform.version", "platform.bundle_sha256"}),
+        ("unreadable-installed", {"platform.version", "platform.bundle_sha256"}),
+        ("broken-installed", {"platform.version", "platform.bundle_sha256"}),
+        ("non-object-installed", {"platform.version", "platform.bundle_sha256"}),
+        ("missing-env", {"portal.version"}),
+        ("dollar-env", {"portal.version"}),
+        ("long-env", {"portal.version"}),
+        ("newline-env", {"portal.version"}),
+        ("string-version", {"platform.version"}),
+        ("bool-version", {"platform.version"}),
+        ("float-version", {"platform.version"}),
+        ("bad-sha", {"platform.bundle_sha256"}),
+        ("short-sha", {"platform.bundle_sha256"}),
+        ("no-values", {"portal.version", "platform.version", "platform.bundle_sha256"}),
+    ],
+)
+def test_collector_launcher_omits_only_unavailable_versions(
+    collector_launch: tuple[dict[str, str], Path], case: str, omitted: set[str]
+) -> None:
+    env, root = collector_launch
+    env["PALMIMO_PORTAL_VERSION"] = {"dollar-env": "0.3.$4", "long-env": "a" * 65, "newline-env": "0.3.4\n"}.get(
+        case, "0.3.4"
+    )
+    if case in ("missing-env", "no-values"):
+        env.pop("PALMIMO_PORTAL_VERSION")
+    installed = root / "var/lib/palmimo/platform/installed.json"
+    installed.parent.mkdir()
+    values = {"version": 11, "bundle_sha256": "a" * 64}
+    if case in ("string-version", "bool-version", "float-version"):
+        values["version"] = {"string-version": "11", "bool-version": True, "float-version": 11.0}[case]
+    elif case in ("bad-sha", "short-sha"):
+        values["bundle_sha256"] = "z" * 64 if case == "bad-sha" else "abc"
+    if case == "unreadable-installed":
+        installed.mkdir()
+    elif case not in ("missing-installed", "no-values"):
+        installed.write_text(
+            "broken" if case == "broken-installed" else "[]" if case == "non-object-installed" else json.dumps(values)
+        )
+    candidate = root / "var/lib/palmimo/otelcol/config.yaml"
+    candidate.write_text(
+        json.dumps(
+            {
+                "extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}},
+                "service": {"pipelines": {"logs": {"receivers": ["otlp"]}}},
+            }
+        )
+    )
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    effective = json.loads(Path(env["EXEC_CONFIG"]).read_bytes())
+    processor = effective.get("processors", {}).get("resource/palmimo_versions")
+    if case == "no-values":
+        assert processor is None
+        assert "processors" not in effective["service"]["pipelines"]["logs"]
+    else:
+        assert {a["key"] for a in processor["attributes"]} == {
+            "palmimo." + key for key in {"portal.version", "platform.version", "platform.bundle_sha256"} - omitted
+        }
+        assert effective["service"]["pipelines"]["logs"]["processors"] == ["resource/palmimo_versions"]
 
 
 @pytest.mark.parametrize(
@@ -1996,6 +2164,7 @@ def test_collector_launcher_selects_config(
         "source": "portal" if candidate == "valid" else "default",
         "reason": reason,
         "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+        "effective_sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
         "invocation_id": "test-invocation" if invocation else None,
     }
     assert result.stdout.strip() == f"--config={snapshot}"
@@ -2018,6 +2187,7 @@ def test_collector_launcher_selects_config(
         "queue-dollars",
         "receiver",
         "processor",
+        "reserved-processor",
         "exporter",
         "extension",
         "connector",
@@ -2078,6 +2248,8 @@ def test_collector_launcher_restricts_portal_config(
             "extension": "extensions",
         }[mutation]
         config[section]["unknown/component"] = {}
+    elif mutation == "reserved-processor":
+        config["processors"]["resource/palmimo_versions"] = {"attributes": []}
     elif mutation == "connector":
         config["connectors"] = {"unknown/component": {}}
     elif mutation == "telemetry-logs":
@@ -2149,6 +2321,7 @@ def test_collector_launcher_records_validate_timeout(
         "source": "default",
         "reason": "validate_timeout",
         "sha256": hashlib.sha256(default.read_bytes()).hexdigest(),
+        "effective_sha256": hashlib.sha256(default.read_bytes()).hexdigest(),
         "invocation_id": "test-invocation",
     }
 
@@ -2213,7 +2386,18 @@ def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[st
 
 @pytest.mark.parametrize(
     "state",
-    ["portal", "default", "unhealthy", "disconnected", "stale", "bad-hash", "bad-status", "delete-error", "no-storage"],
+    [
+        "portal",
+        "versions",
+        "default",
+        "unhealthy",
+        "disconnected",
+        "stale",
+        "bad-hash",
+        "bad-status",
+        "delete-error",
+        "no-storage",
+    ],
 )
 def test_collector_confirm_cleans_only_unused_queues(
     collector_launch: tuple[dict[str, str], Path], state: str, monkeypatch: pytest.MonkeyPatch
@@ -2221,6 +2405,8 @@ def test_collector_confirm_cleans_only_unused_queues(
     import http.client
 
     env, root = collector_launch
+    if state == "versions":
+        env["PALMIMO_PORTAL_VERSION"] = "0.3.4"
     queue = root / "var/lib/palmimo/otelcol-state/queue"
     logs = root / "var/log/palmimo/telemetry"
     for directory in (queue / "used/nested", queue / "compact", queue / "unused", logs / "removed"):
@@ -2247,7 +2433,7 @@ def test_collector_confirm_cleans_only_unused_queues(
     elif state == "stale":
         status["invocation_id"] = "old"
     elif state == "bad-hash":
-        status["sha256"] = "old"
+        status["effective_sha256"] = "old"
     status_path.write_text("broken" if state == "bad-status" else json.dumps(status))
     if state == "delete-error":
         (queue / "blocked").mkdir()
@@ -2292,7 +2478,7 @@ def test_collector_confirm_cleans_only_unused_queues(
         assert (queue / "blocked/data").exists()
         assert not (queue / "unused").exists()
     else:
-        assert (queue / "unused").exists() == (state not in ("portal", "no-storage"))
+        assert (queue / "unused").exists() == (state not in ("portal", "versions", "no-storage"))
     assert (queue / "used/nested/data").exists() == (state != "no-storage")
     assert (queue / "compact/data").exists() == (state != "no-storage")
     assert (logs / "removed/data").read_text() == "keep local records"

@@ -99,7 +99,39 @@ def write_file(path: Path, data: bytes, mode: int) -> None:
             os.unlink(temporary)
 
 
-def select_config(snapshot: Path, binary: Path, default: Path) -> tuple[bytes, str, str | None]:
+def version_attributes() -> list[dict[str, str]]:
+    values = {}
+    portal = os.environ.get("PALMIMO_PORTAL_VERSION", "")
+    if re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", portal):
+        values["palmimo.portal.version"] = portal
+    try:
+        installed = json.loads(device_path("/var/lib/palmimo/platform/installed.json").read_bytes())
+    except (OSError, ValueError):
+        installed = {}
+    if isinstance(installed, dict):
+        version = installed.get("version")
+        if type(version) is int:
+            values["palmimo.platform.version"] = str(version)
+        sha = installed.get("bundle_sha256")
+        if isinstance(sha, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", sha):
+            values["palmimo.platform.bundle_sha256"] = sha[:12]
+    return [{"key": key, "value": value, "action": "upsert"} for key, value in values.items()]
+
+
+def with_versions(data: bytes, attributes: list[dict[str, str]]) -> bytes:
+    if not attributes:
+        return data
+    name = "resource/palmimo_versions"
+    config = json.loads(data)
+    config.setdefault("processors", {})[name] = {"attributes": attributes}
+    for pipeline in config.get("service", {}).get("pipelines", {}).values():
+        pipeline.setdefault("processors", []).insert(0, name)
+    return json.dumps(config).encode()
+
+
+def select_config(
+    snapshot: Path, binary: Path, default: Path, attributes: list[dict[str, str]]
+) -> tuple[bytes, str, str | None]:
     candidate = device_path("/var/lib/palmimo/otelcol/config.yaml")
     try:
         data = candidate.read_bytes()
@@ -111,10 +143,11 @@ def select_config(snapshot: Path, binary: Path, default: Path) -> tuple[bytes, s
         config = json.loads(data)
         check_config(config)
         files, _ = storage_paths(config)
+        effective = with_versions(data, attributes)
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
         return default.read_bytes(), "default", "invalid"
     # Validate the same bytes that will be passed to the running Collector.
-    write_file(snapshot, data, 0o640)
+    write_file(snapshot, effective, 0o640)
     try:
         result = subprocess.run(
             [str(binary), "validate", f"--config={snapshot}"],
@@ -145,8 +178,12 @@ def launch() -> None:
     try:
         runtime.mkdir(mode=0o755, parents=True, exist_ok=True)
         snapshot = runtime / "config.yaml"
-        data, source, reason = select_config(snapshot, binary, default)
-        write_file(snapshot, data, 0o640)
+        attributes = version_attributes()
+        data, source, reason = select_config(snapshot, binary, default, attributes)
+        effective = with_versions(data, attributes)
+        write_file(snapshot, effective, 0o640)
+        if source == "default" and attributes:
+            subprocess.run([str(binary), "validate", f"--config={snapshot}"], check=True, timeout=30)
         write_file(
             status,
             json.dumps(
@@ -154,6 +191,7 @@ def launch() -> None:
                     "source": source,
                     "reason": reason,
                     "sha256": hashlib.sha256(data).hexdigest(),
+                    "effective_sha256": hashlib.sha256(effective).hexdigest(),
                     "invocation_id": os.environ.get("INVOCATION_ID"),
                 }
             ).encode(),
@@ -209,7 +247,7 @@ def confirm() -> None:
         if status["source"] != "portal" or status["invocation_id"] != os.environ.get("INVOCATION_ID"):
             return
         data = (runtime / "config.yaml").read_bytes()
-        if hashlib.sha256(data).hexdigest() != status["sha256"]:
+        if hashlib.sha256(data).hexdigest() != status["effective_sha256"]:
             return
         _, used = storage_paths(json.loads(data))
         queue = device_path("/var/lib/palmimo/otelcol-state/queue")

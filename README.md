@@ -426,7 +426,8 @@ require the memory cgroup controller. Platform installation appends
 `cgroup_enable=memory` to `/boot/firmware/cmdline.txt` when that file exists;
 this takes effect on the next reboot.
 
-The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`. Portal can supply
+The bundle owns `/usr/lib/palmimo/otelcol/config.yaml`, whose contents are JSON
+(also valid YAML). Portal can supply
 JSON at `/var/lib/palmimo/otelcol/config.yaml`. The Python 3 launcher accepts
 it only when it is readable, parses as JSON, passes the path rules below and
 passes Collector validation. Otherwise it uses the default with reason
@@ -451,10 +452,22 @@ escape these directories are rejected. The launcher creates file exporter
 parent directories with mode 0750. Collector creates its queue directories;
 Portal configurations must enable `create_directory` for file storage.
 
-The selected bytes are copied to `/run/palmimo-otelcol/config.yaml` (0640),
+Before validation, the launcher prepends `resource/palmimo_versions` to every
+pipeline in the selected configuration. It upserts string resource attributes
+`palmimo.portal.version` from `PALMIMO_PORTAL_VERSION` (systemd reads the optional
+`/var/lib/palmimo/otelcol/versions.env`), `palmimo.platform.version` from
+`/var/lib/palmimo/platform/installed.json`'s integer `version`, and
+`palmimo.platform.bundle_sha256` from the first 12 characters of its 64-digit
+hexadecimal `bundle_sha256`. Missing or invalid values are omitted individually;
+Portal versions must match `[0-9A-Za-z.+-]{1,64}`. With no values, no processor is
+added. `install.sh record` tries to restart an active Collector after recording
+the platform version on a running systemd host.
+
+The resulting bytes are copied to `/run/palmimo-otelcol/config.yaml` (0640),
 and Collector starts with that copy. The launcher atomically writes
 `/run/palmimo-otelcol/status.json` (0644) with `source` (`portal` or `default`),
-`reason` (null for Portal), the copy's `sha256`, and systemd's `invocation_id`
+`reason` (null for Portal), the original selected file's `sha256`, the copy's
+`effective_sha256`, and systemd's `invocation_id`
 (null outside systemd). If the launcher encounters an internal exception,
 it logs one line and starts Collector directly with the default configuration.
 Normal selection logs `source` and `reason` on one stderr line; validation
