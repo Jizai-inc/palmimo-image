@@ -733,6 +733,7 @@ try:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+        os.fchmod(f.fileno(), 0o644)
     os.replace(tmp_path, out_path)
 except BaseException:
     os.unlink(tmp_path)
@@ -747,6 +748,9 @@ PYEOF
     uid="$(target_uid user)" || exit 1
     gid="$(target_gid user)" || exit 1
     chown "${uid}:${gid}" "$platform_dir/installed.json"
+  fi
+  if [ "${ROOT}" = "/" ] && [ -d /run/systemd/system ]; then
+    systemctl try-restart --no-block palmimo-otelcol.service || log "Collector restart request failed; platform version recorded"
   fi
 }
 
