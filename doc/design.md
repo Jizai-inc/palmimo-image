@@ -853,12 +853,16 @@ sha は 16 進 64 文字に限る。値が欠損・不正な属性は、理由�
 unit の EnvironmentFile にはせず、プロセスの環境変数へは一切取り込まない。
 Portal の同名 processor は既存の部品型制限で拒否する。
 既定・Portal のどちらも JSON として読み、同じ関数で processor を追加する。
+metrics の pipeline にだけ、その直後へ `attributes/palmimo_board` を追加し、
+`hw.temperature` と `hw.temperature.limit` に `hw.type=board` を insert する。
+既存の `hw.type`（`servo` など）は変更せず、traces・logs には追加しない。
+この processor も Portal の既存の部品型制限で拒否する。
 `install.sh record` は `installed.json` を replace する前に 0644 にし、Collector の
 専用ユーザーから読めるようにする。記録を書いたあと、`--root /` かつ systemd 稼働時だけ
 `systemctl try-restart --no-block palmimo-otelcol.service` を呼び、更新後の版を読み直させる。
 再起動要求の失敗はログに残して続け、基盤の更新を失敗にしない。
 
-属性付きの設定が validate に失敗したら、同じ設定を属性用 processor なしで再検査する。
+属性付きの設定が validate に失敗したら、同じ設定を両方の属性用 processor なしで再検査する。
 Portal の設定自体が有効なら既定へ落とさず、既定の設定でも同じ再検査を行う。
 検査全体で 30 秒の期限を共有し、属性追加を使えなかった場合も、起動に使う設定の
 status.json を残す。processor を外したことと検査失敗の理由は stderr に出す。

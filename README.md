@@ -470,11 +470,17 @@ environment. `install.sh record` writes `installed.json` with mode 0644, then
 requests a nonblocking restart of an active Collector on a running systemd host.
 Restart request failures are logged and do not fail the platform update.
 
-If validation rejects the version processor, the launcher retries the same
-configuration without that processor, preserving Portal's configuration when
+For both Portal and default configurations, metrics pipelines also receive
+`attributes/palmimo_board` immediately after `resource/palmimo_versions`.
+It inserts `hw.type=board` on `hw.temperature` and `hw.temperature.limit`,
+preserving an existing `hw.type` such as `servo`. Traces and logs are unaffected.
+Portal cannot supply either reserved processor under the component allowlist.
+
+If validation rejects the attribute processors, the launcher retries the same
+configuration without both processors, preserving Portal's configuration when
 it validates on its own. This also applies to the default configuration.
 All validation attempts share a 30-second deadline. The actual configuration
-used is still recorded in `status.json` when version processing is unavailable.
+used is still recorded in `status.json` when attribute processing is unavailable.
 
 The resulting bytes are copied to `/run/palmimo-otelcol/config.yaml` (0640),
 and Collector starts with that copy. The launcher atomically writes
@@ -530,6 +536,8 @@ and fails when the committed file differs. The hardware scraper reads the hwmon 
 in `tests/fixtures/otelcol-hwmon/` (a Raspberry Pi 5) through `HOST_SYS`, so
 `hw.temperature` is part of the inventory on any runner. The scraper list mirrors
 Portal's; a scraper added there needs the same entry in the tool.
+The inventory records upstream names and attributes; it excludes attributes added
+by the platform (versions and `hw.type=board`).
 
 ### Upgrading Collector
 
