@@ -1,8 +1,8 @@
 {
-  "version": 10,
+  "version": 11,
   "requires_portal": "0.2.0",
   "restart_portal": true,
-  "summary": "App execution platform with protected device identity relocation, app sandboxes, shared resources, and display firmware.",
+  "summary": "App execution platform with protected device identity relocation, app sandboxes, shared resources, display firmware, and OpenTelemetry Collector.",
   "owns": {
     "files": [
       {
@@ -142,6 +142,36 @@
         "owner": "root",
         "group": "root",
         "mode": "0644"
+      },
+      {
+        "path": "etc/systemd/system/palmimo-otelcol.service",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "etc/polkit-1/rules.d/64-palmimo-portal-otelcol.rules",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/share/doc/palmimo-otelcol/LICENSE",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/share/doc/palmimo-otelcol/sbom.spdx.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
       }
     ],
     "managed_directories": [
@@ -218,6 +248,12 @@
         "owner": "root",
         "group": "root",
         "mode": "0755"
+      },
+      {
+        "path": "var/lib/palmimo/otelcol",
+        "owner": "user",
+        "group": "palmimo-otelcol",
+        "mode": "2750"
       }
     ],
     "external_binaries": [
@@ -229,6 +265,15 @@
         "version": "0.13.5",
         "url": "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-unknown-linux-gnu.tar.gz",
         "sha256": "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
+      },
+      {
+        "path": "usr/local/bin/otelcol-k8s",
+        "owner": "root",
+        "group": "root",
+        "mode": "0755",
+        "version": "0.166.0",
+        "url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v{version}/otelcol-k8s_{version}_linux_arm64.tar.gz",
+        "sha256": "f8691df53c27c6acc0ee483b1b0c3c127dde92028c258293d311bfe363c731da"
       }
     ],
     "bundle_cache": [
@@ -242,6 +287,7 @@
     "users": [
       {
         "name": "palmimo-app",
+        "primary_group": "palmimo-apps",
         "groups": [
           "video",
           "audio",
@@ -252,12 +298,21 @@
       {
         "name": "user",
         "groups": [
-          "palmimo-apps"
+          "palmimo-apps",
+          "palmimo-otelcol"
+        ]
+      },
+      {
+        "name": "palmimo-otelcol",
+        "primary_group": "palmimo-otelcol",
+        "groups": [
+          "palmimo-otelcol"
         ]
       }
     ],
     "groups": [
-      "palmimo-apps"
+      "palmimo-apps",
+      "palmimo-otelcol"
     ],
     "units": [
       "palmimo-app@.service",
@@ -266,7 +321,8 @@
       "palmimo-display-firmware.service",
       "palmimo-wifi-qr.service",
       "palmimo-identity-relocate.service",
-      "palmimo-portal.service.d/20-identity.conf"
+      "palmimo-portal.service.d/20-identity.conf",
+      "palmimo-otelcol.service"
     ],
     "apt_packages": [
       "libgl1",
@@ -305,6 +361,8 @@
       "ca-certificates": "20250419+deb13u1"
     }
   },
-  "retired": [],
+  "retired": [
+    "usr/local/bin/otelcol-contrib"
+  ],
   "reflash_required": false
 }

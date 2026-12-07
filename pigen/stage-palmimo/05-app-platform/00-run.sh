@@ -37,6 +37,13 @@ on_chroot <<- 'EOF'
 	set -e
 	src=/tmp/palmimo-platform-src
 	"$src/platform/install.sh" install --root /
+	python3 - <<'PYTHON'
+from pathlib import Path
+
+lines = Path("/boot/firmware/cmdline.txt").read_bytes().splitlines()
+if not lines or b"cgroup_enable=memory" not in lines[0].split() or any(line.strip() for line in lines[1:]):
+    raise SystemExit("memory cgroup argument missing from image cmdline.txt")
+PYTHON
 	sha="$(python3 "$src/tools/build_platform_bundle.py" --out "$src/bundle.tar.gz")"
 	"$src/platform/install.sh" record --root / --sha "$sha"
 	"$src/platform/install.sh" verify --root /
