@@ -1986,11 +1986,14 @@ def _assert_collector_config_matches(actual: bytes, original: bytes) -> None:
     document = json.loads(actual)
     expected = json.loads(original)
     document.get("processors", {}).pop("resource/palmimo_versions", None)
+    document.get("processors", {}).pop("attributes/palmimo_board", None)
     if not document.get("processors") and "processors" not in expected:
         document.pop("processors", None)
     for pipeline in document.get("service", {}).get("pipelines", {}).values():
         if "processors" in pipeline:
-            pipeline["processors"] = [p for p in pipeline["processors"] if p != "resource/palmimo_versions"]
+            pipeline["processors"] = [
+                p for p in pipeline["processors"] if p not in ("resource/palmimo_versions", "attributes/palmimo_board")
+            ]
     assert document == expected
 
 
@@ -2035,9 +2038,10 @@ def test_collector_launcher_inserts_versions_after_memory_limiter(
     original_pipelines = json.loads(original)["service"]["pipelines"]
     assert effective["service"]["pipelines"].keys() == original_pipelines.keys()
     for name, pipeline in effective["service"]["pipelines"].items():
+        processors = [p for p in pipeline["processors"] if p != "attributes/palmimo_board"]
         previous = original_pipelines[name]["processors"]
         position = next((i + 1 for i, name in enumerate(previous) if name.split("/", 1)[0] == "memory_limiter"), 0)
-        assert pipeline["processors"] == [*previous[:position], "resource/palmimo_versions", *previous[position:]]
+        assert processors == [*previous[:position], "resource/palmimo_versions", *previous[position:]]
     assert attributes == [
         {"key": "palmimo.portal.version", "value": "0.3.4-rc5", "action": "upsert"},
         {"key": "palmimo.platform.version", "value": "11", "action": "upsert"},
@@ -2052,8 +2056,43 @@ def test_collector_launcher_inserts_versions_after_memory_limiter(
 
 
 @pytest.mark.parametrize("source", ["portal", "default"])
-def test_collector_launcher_retries_without_versions_when_only_the_processor_is_rejected(
+def test_collector_launcher_inserts_board_type_only_in_metrics(
     collector_launch: tuple[dict[str, str], Path], source: str
+) -> None:
+    env, root = collector_launch
+    config = {
+        "processors": {"memory_limiter": {}, "batch": {}},
+        "extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}},
+        "service": {
+            "pipelines": {
+                name: {"processors": ["memory_limiter", "batch"]}
+                for name in ("metrics", "metrics/host", "traces", "logs")
+            }
+        },
+    }
+    path = root / (
+        "var/lib/palmimo/otelcol/config.yaml" if source == "portal" else "usr/lib/palmimo/otelcol/config.yaml"
+    )
+    path.write_text(json.dumps(config))
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    effective = json.loads(Path(env["EXEC_CONFIG"]).read_bytes())
+    assert effective["processors"]["attributes/palmimo_board"] == {
+        "include": {"match_type": "strict", "metric_names": ["hw.temperature", "hw.temperature.limit"]},
+        "actions": [{"key": "hw.type", "value": "board", "action": "insert"}],
+    }
+    for name, pipeline in effective["service"]["pipelines"].items():
+        expected = ["memory_limiter", "resource/palmimo_versions"]
+        if name.split("/", 1)[0] == "metrics":
+            expected.append("attributes/palmimo_board")
+        assert pipeline["processors"] == [*expected, "batch"]
+    assert json.loads((root / "run/palmimo-otelcol/status.json").read_bytes())["source"] == source
+
+
+@pytest.mark.parametrize("source", ["portal", "default"])
+@pytest.mark.parametrize("processor", ["resource/palmimo_versions", "attributes/palmimo_board"])
+def test_collector_launcher_retries_without_versions_when_only_the_processor_is_rejected(
+    collector_launch: tuple[dict[str, str], Path], source: str, processor: str
 ) -> None:
     env, root = collector_launch
     default = root / "usr/lib/palmimo/otelcol/config.yaml"
@@ -2069,7 +2108,7 @@ def test_collector_launcher_retries_without_versions_when_only_the_processor_is_
     binary.write_text(
         binary.read_text().replace(
             'exit "${VALIDATE_STATUS:-0}"',
-            'if /usr/bin/grep -q resource/palmimo_versions "${2#--config=}"; then exit 1; fi\nexit 0',
+            f'if /usr/bin/grep -q {processor} "${{2#--config=}}"; then exit 1; fi\nexit 0',
         )
     )
     result = _launch_collector(env)
@@ -2306,6 +2345,7 @@ def test_collector_launcher_selects_config(
         "receiver",
         "processor",
         "reserved-processor",
+        "reserved-board-processor",
         "exporter",
         "extension",
         "connector",
@@ -2368,6 +2408,8 @@ def test_collector_launcher_restricts_portal_config(
         config[section]["unknown/component"] = {}
     elif mutation == "reserved-processor":
         config["processors"]["resource/palmimo_versions"] = {"attributes": []}
+    elif mutation == "reserved-board-processor":
+        config["processors"]["attributes/palmimo_board"] = {"actions": []}
     elif mutation == "connector":
         config["connectors"] = {"unknown/component": {}}
     elif mutation == "telemetry-logs":
