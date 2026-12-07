@@ -839,17 +839,29 @@ file exporter の `path` は `/var/log/palmimo/telemetry/` の下、
 file storage は Portal が `create_directory: true` を指定し、Collector が作る。
 
 launcher は validate の前に、Portal・既定のどちらの設定でも全 pipeline の
-processors の先頭へ専用の `resource/palmimo_versions` を追加する。
-`palmimo.portal.version` は systemd の任意の EnvironmentFile
+`memory_limiter`（名前付きも含む）の直後、無ければ先頭へ専用の
+`resource/palmimo_versions` を追加する。
+`palmimo.portal.version` は launcher が直接読む任意のファイル
 `/var/lib/palmimo/otelcol/versions.env` の `PALMIMO_PORTAL_VERSION`、
 `palmimo.platform.version` は `/var/lib/palmimo/platform/installed.json` の整数 `version`、
 `palmimo.platform.bundle_sha256` は同ファイルの `bundle_sha256` の先頭 12 文字を使い、
 3 属性とも文字列のリテラルで upsert する。Portal の版は `[0-9A-Za-z.+-]{1,64}`、
-sha は 16 進 64 文字に限り、欠損・不正な値の属性だけを省く。すべて無ければ
-processor を追加しない。Portal の同名 processor は既存の部品型制限で拒否する。
+sha は 16 進 64 文字に限る。値が欠損・不正な属性は、理由を属性ごとに stderr に
+1 行出し、アプリ由来の同名属性によるなりすましを防ぐため `action: delete` を入れる。
+`versions.env` は `PALMIMO_PORTAL_VERSION=<値>` の有効な行が一つある場合だけ
+版を採用し、それ以外の行は診断を出して無視する。有効な版の行が複数あれば採用しない。
+unit の EnvironmentFile にはせず、プロセスの環境変数へは一切取り込まない。
+Portal の同名 processor は既存の部品型制限で拒否する。
 既定・Portal のどちらも JSON として読み、同じ関数で processor を追加する。
-`install.sh record` は記録を書いたあと、`--root /` かつ systemd 稼働時だけ
-`systemctl try-restart palmimo-otelcol.service` を呼び、更新後の版を読み直させる。
+`install.sh record` は `installed.json` を replace する前に 0644 にし、Collector の
+専用ユーザーから読めるようにする。記録を書いたあと、`--root /` かつ systemd 稼働時だけ
+`systemctl try-restart --no-block palmimo-otelcol.service` を呼び、更新後の版を読み直させる。
+再起動要求の失敗はログに残して続け、基盤の更新を失敗にしない。
+
+属性付きの設定が validate に失敗したら、同じ設定を属性用 processor なしで再検査する。
+Portal の設定自体が有効なら既定へ落とさず、既定の設定でも同じ再検査を行う。
+検査全体で 30 秒の期限を共有し、属性追加を使えなかった場合も、起動に使う設定の
+status.json を残す。processor を外したことと検査失敗の理由は stderr に出す。
 
 属性追加後の設定の写し `/run/palmimo-otelcol/config.yaml`（0640）を validate と
 起動に使い、`status.json`（0644）を atomic に書く。status は `source`

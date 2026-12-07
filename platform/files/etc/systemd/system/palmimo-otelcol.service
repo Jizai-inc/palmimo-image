@@ -6,7 +6,6 @@ ConditionPathExists=/usr/local/bin/otelcol-k8s
 [Service]
 User=palmimo-otelcol
 Group=palmimo-otelcol
-EnvironmentFile=-/var/lib/palmimo/otelcol/versions.env
 ExecStart=/usr/lib/palmimo/otelcol-launch
 ExecStartPost=/usr/lib/palmimo/otelcol-launch confirm
 TimeoutStartSec=90
