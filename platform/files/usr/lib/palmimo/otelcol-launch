@@ -159,10 +159,17 @@ def with_versions(data: bytes, attributes: list[dict[str, str]]) -> bytes:
     name = "resource/palmimo_versions"
     config = json.loads(data)
     config.setdefault("processors", {})[name] = {"attributes": attributes}
-    for pipeline in config.get("service", {}).get("pipelines", {}).values():
+    board_name = "attributes/palmimo_board"
+    config["processors"][board_name] = {
+        "include": {"match_type": "strict", "metric_names": ["hw.temperature", "hw.temperature.limit"]},
+        "actions": [{"key": "hw.type", "value": "board", "action": "insert"}],
+    }
+    for pipeline_name, pipeline in config.get("service", {}).get("pipelines", {}).items():
         processors = pipeline.setdefault("processors", [])
         position = next((i + 1 for i, name in enumerate(processors) if name.split("/", 1)[0] == "memory_limiter"), 0)
         processors.insert(position, name)
+        if pipeline_name.split("/", 1)[0] == "metrics":
+            processors.insert(position + 1, board_name)
     return json.dumps(config).encode()
 
 
@@ -187,7 +194,7 @@ def validate_config(
         if reason is None:
             return attempt, None
         if index == 0:
-            log(f"version processor validation failed ({reason}); retrying the same configuration without it")
+            log(f"attribute processors validation failed ({reason}); retrying the same configuration without them")
     return data, reason
 
 
