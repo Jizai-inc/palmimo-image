@@ -62,7 +62,8 @@
       "directory": "/var/lib/palmimo/otelcol-state/queue/abcd1234"
     },
     "file_storage/journald": {
-      "directory": "/var/lib/palmimo/otelcol-state/queue/journald"
+      "directory": "/var/lib/palmimo/otelcol-state/queue/journald",
+      "create_directory": true
     },
     "health_check": {
       "endpoint": "127.0.0.1:13133"
