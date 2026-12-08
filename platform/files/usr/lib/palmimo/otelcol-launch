@@ -332,14 +332,18 @@ def healthy() -> bool:
 
 def system_journal_readable() -> bool:
     try:
+        machine_id = device_path("/etc/machine-id").read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{32}", machine_id):
+            return False
         for location in ("/var/log/journal", "/run/log/journal"):
-            journals = list(device_path(location).glob("*/system.journal"))
-            if journals:
-                for journal in journals:
-                    with journal.open("rb") as stream:
-                        stream.read(1)
-                return True
-    except OSError:
+            journal = device_path(location) / machine_id / "system.journal"
+            try:
+                with journal.open("rb") as stream:
+                    stream.read(1)
+            except FileNotFoundError:
+                continue
+            return True
+    except (OSError, UnicodeError):
         return False
     return False
 
@@ -359,7 +363,10 @@ def confirm() -> None:
         config = json.loads(data)
         if "journald/power" in config.get("receivers", {}):
             status["journald_readable"] = system_journal_readable()
-            write_file(runtime / "status.json", json.dumps(status).encode(), 0o644)
+            try:
+                write_file(runtime / "status.json", json.dumps(status).encode(), 0o644)
+            except Exception as error:
+                log(error)
         _, used = storage_paths(config)
         queue = device_path("/var/lib/palmimo/otelcol-state/queue")
         if queue.is_symlink() or not queue.exists():

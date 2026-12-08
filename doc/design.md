@@ -848,12 +848,15 @@ launcher の許可内容は一致させる必要がある。
 `/var/lib/palmimo/otelcol-state/queue/journald` に保存する。confirm は設定から外れても
 この読み位置を保持し、電源のオフ→オンで保存済みの該当行をすべて送り直すことを防ぐ。
 初回は保存済み journal の該当行をすべて読み、再起動後は保存した位置から続ける。
+「電源」をオフにしていた間の該当行は、オンに戻したときに当時の時刻でまとめて届く。
 ログは状態の照会ではないため、起動時にすでに続いている低電圧は、記録された行がなければ分からない。
 ユニットの `SupplementaryGroups=systemd-journal` で子プロセスの journalctl も journal を読める。
 confirm は電源の受け口があるとき、Collector と同じユーザーで system.journal を読み取りで開き、
 `status.json` の `journald_readable` に結果を書く（受け口がなければ項目もない）。
-`/var/log/journal/*/system.journal` を優先し、無ければ `/run/log/journal/*/system.journal` を調べる。
-選んだ側のファイルがすべて読めれば true、読めないものがあるか両方とも無ければ false とする。
+`/etc/machine-id` にある自機の ID のディレクトリだけを対象に、
+`/var/log/journal/<machine-id>/system.journal` を優先し、無ければ `/run/log/journal/<machine-id>/system.journal` を調べる。
+ファイルが読めれば true、読めないか両方とも無ければ false とする。
+`journald_readable` は Collector のユーザーで journal のファイルを開けるかを起動ごとに 1 回調べた結果で、収集の成功を示すものではない。
 `ProtectSystem=strict` は読み取りを許し、`ProtectHome`・`PrivateTmp` は journal の
 `/run/log/journal`・`/var/log/journal` を隠さない。保存先は `StateDirectory` の下なので書き込める。
 

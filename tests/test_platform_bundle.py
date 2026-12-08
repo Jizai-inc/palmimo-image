@@ -2621,6 +2621,7 @@ def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[st
         "delete-error",
         "no-storage",
         "power-off",
+        "status-write-error",
     ],
 )
 def test_collector_confirm_cleans_only_unused_queues(
@@ -2651,6 +2652,8 @@ def test_collector_confirm_cleans_only_unused_queues(
         config = {"extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}}}
     elif state == "power-off":
         config["extensions"].pop("file_storage/journald")
+    elif state == "status-write-error":
+        config["receivers"] = {"journald/power": _portal_power_config(root)["receivers"]["journald/power"]}
     (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
     assert _launch_collector(env).returncode == 0
     status_path = root / "run/palmimo-otelcol/status.json"
@@ -2689,6 +2692,15 @@ def test_collector_confirm_cleans_only_unused_queues(
         else:
             (queue / "blocked/data").write_text("blocked")
             pytest.skip("filesystem permissions do not prevent deletion")
+    if state == "status-write-error":
+        replace = os.replace
+
+        def fail_status_write(source: str | Path, destination: str | Path) -> None:
+            if Path(destination) == status_path:
+                raise PermissionError("status is not writable")
+            replace(source, destination)
+
+        monkeypatch.setattr(os, "replace", fail_status_write)
     monkeypatch.setattr(http.client, "HTTPConnection", Health)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -2705,7 +2717,9 @@ def test_collector_confirm_cleans_only_unused_queues(
         assert (queue / "blocked/data").exists()
         assert not (queue / "unused").exists()
     else:
-        assert (queue / "unused").exists() == (state not in ("portal", "versions", "no-storage", "power-off"))
+        assert (queue / "unused").exists() == (
+            state not in ("portal", "versions", "no-storage", "power-off", "status-write-error")
+        )
     assert (queue / "used/nested/data").exists() == (state != "no-storage")
     assert (queue / "compact/data").exists() == (state != "no-storage")
     assert (queue / "journald/data").read_text() == "keep local records"
@@ -2728,6 +2742,11 @@ def test_collector_confirm_cleans_only_unused_queues(
         ),
         ("missing", False),
         ("disabled", None),
+        pytest.param(
+            "other-machine-unreadable",
+            True,
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0000"),
+        ),
     ],
 )
 def test_collector_confirm_reports_journald_readability(
@@ -2736,6 +2755,9 @@ def test_collector_confirm_reports_journald_readability(
     import http.client
 
     env, root = collector_launch
+    machine_id = "a" * 32
+    (root / "etc").mkdir()
+    (root / "etc/machine-id").write_text(machine_id + "\n")
     config = _portal_power_config(root)
     if case == "disabled":
         config["receivers"].pop("journald/power")
@@ -2743,10 +2765,16 @@ def test_collector_confirm_reports_journald_readability(
     (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
     if case != "missing":
         location = "run" if case.startswith("runtime") else "var"
-        journal = root / location / "log/journal/machine-id/system.journal"
+        journal = root / location / "log/journal" / machine_id / "system.journal"
         journal.parent.mkdir(parents=True)
         journal.write_bytes(b"journal")
-        journal.chmod(0o000 if case.endswith("unreadable") else 0o600)
+        journal.chmod(0o000 if case in ("persistent-unreadable", "runtime-unreadable") else 0o600)
+
+    if case == "other-machine-unreadable":
+        other_journal = root / "var/log/journal" / ("b" * 32) / "system.journal"
+        other_journal.parent.mkdir(parents=True)
+        other_journal.write_bytes(b"old journal")
+        other_journal.chmod(0o000)
 
     class Health:
         def __init__(self, *args: object, **kwargs: object) -> None:
@@ -2773,6 +2801,8 @@ def test_collector_confirm_reports_journald_readability(
     finally:
         if case != "missing":
             journal.chmod(0o600)
+        if case == "other-machine-unreadable":
+            other_journal.chmod(0o600)
     status = json.loads(status_path.read_text())
     if expected is None:
         assert "journald_readable" not in status
