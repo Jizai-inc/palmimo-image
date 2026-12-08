@@ -52,7 +52,7 @@ def check_values(value: object) -> None:
 def check_config(config: dict) -> None:
     check_values(config)
     allowed = {
-        "receivers": {"otlp", "host_metrics"},
+        "receivers": {"otlp", "host_metrics", "journald"},
         "processors": {"memory_limiter", "resource_detection", "batch"},
         "exporters": {"file", "otlp_http"},
         "extensions": {"health_check", "file_storage"},
@@ -63,6 +63,21 @@ def check_config(config: dict) -> None:
         for name in config.get(section, {}):
             if name.split("/", 1)[0] not in types:
                 raise ValueError("unsupported component type")
+    for name, receiver in config.get("receivers", {}).items():
+        # journalctl_path can execute arbitrary commands; broader matches can export every system log.
+        if name.split("/", 1)[0] == "journald" and (
+            name != "journald/power"
+            or receiver
+            != {
+                "matches": [{"_TRANSPORT": "kernel"}],
+                "grep": "Undervoltage detected|Voltage normalised",
+                "start_at": "beginning",
+                "storage": "file_storage/journald",
+                "convert_to_semantic_conventions": True,
+            }
+            or receiver["convert_to_semantic_conventions"] is not True
+        ):
+            raise ValueError("unsupported journald configuration")
     if config.get("service", {}).get("telemetry", {}).keys() - {"metrics"}:
         raise ValueError("unsupported Collector telemetry")
     health = [
@@ -211,22 +226,22 @@ def select_config(
     try:
         config = json.loads(data)
         check_config(config)
-        files, _ = storage_paths(config)
+        files, queues = storage_paths(config)
+        for directory in [*(file.parent for file in files), *queues]:
+            missing = []
+            parent = directory
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for parent in reversed(missing):
+                parent.mkdir(mode=0o750)
+                parent.chmod(0o750)
         effective = with_versions(data, attributes)
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
         return default.read_bytes(), None, "default", "invalid"
     effective, reason = validate_config(snapshot, binary, data, effective, deadline)
     if reason:
         return default.read_bytes(), None, "default", reason
-    for file in files:
-        missing = []
-        parent = file.parent
-        while not parent.exists():
-            missing.append(parent)
-            parent = parent.parent
-        for parent in reversed(missing):
-            parent.mkdir(mode=0o750)
-            parent.chmod(0o750)
     return data, effective, "portal", None
 
 

@@ -2533,6 +2533,56 @@ def test_collector_launcher_falls_back_on_exception(
     assert not status.exists()
 
 
+@pytest.mark.parametrize(
+    "change,accepted",
+    [
+        ("canonical", True),
+        ("journalctl_path", False),
+        ("root_path", False),
+        ("grep", False),
+        ("dmesg", False),
+        ("name", False),
+    ],
+)
+def test_collector_launcher_accepts_only_canonical_journald(
+    collector_launch: tuple[dict[str, str], Path], change: str, accepted: bool
+) -> None:
+    env, root = collector_launch
+    config = json.loads((REPO_ROOT / "tests/fixtures/otelcol-journald.json").read_text())
+    config["extensions"]["file_storage/journald"]["directory"] = str(
+        root / "var/lib/palmimo/otelcol-state/queue/journald"
+    )
+    config["exporters"]["file"]["path"] = str(root / "var/log/palmimo/telemetry/power.jsonl")
+    receiver = config["receivers"]["journald/power"]
+    if change == "name":
+        config["receivers"]["journald/other"] = config["receivers"].pop("journald/power")
+        config["service"]["pipelines"]["logs"]["receivers"] = ["journald/other"]
+    elif change != "canonical":
+        receiver[change] = {"journalctl_path": "/bin/true", "root_path": "/tmp", "grep": ".*", "dmesg": True}[change]
+    binary = root / "usr/local/bin/otelcol-k8s"
+    binary.write_text(
+        binary.read_text().replace(
+            'if [ "$1" = validate ]; then',
+            'if [ "$1" = validate ]; then\n'
+            'case "$(cat "${2#--config=}")" in *journald/power*)\n'
+            'test -d "$JOURNALD_STORAGE" || exit 1;; esac',
+        )
+    )
+    env["JOURNALD_STORAGE"] = str(root / "var/lib/palmimo/otelcol-state/queue/journald")
+    candidate = root / "var/lib/palmimo/otelcol/config.yaml"
+    candidate.write_text(json.dumps(config))
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    status = json.loads((root / "run/palmimo-otelcol/status.json").read_text())
+    assert status["source"] == ("portal" if accepted else "default")
+    expected = candidate if accepted else root / "usr/lib/palmimo/otelcol/config.yaml"
+    _assert_collector_config_matches((root / "exec-config").read_bytes(), expected.read_bytes())
+    if accepted:
+        directory = root / "var/lib/palmimo/otelcol-state/queue/journald"
+        assert directory.is_dir()
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o750
+
+
 @pytest.mark.parametrize("umask", [0o027, 0o077])
 def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[str, str], Path], umask: int) -> None:
     env, root = collector_launch
@@ -2574,13 +2624,14 @@ def test_collector_confirm_cleans_only_unused_queues(
         (root / "var/lib/palmimo/otelcol/versions.env").write_text("PALMIMO_PORTAL_VERSION=0.3.4\n")
     queue = root / "var/lib/palmimo/otelcol-state/queue"
     logs = root / "var/log/palmimo/telemetry"
-    for directory in (queue / "used/nested", queue / "compact", queue / "unused", logs / "removed"):
+    for directory in (queue / "used/nested", queue / "compact", queue / "journald", queue / "unused", logs / "removed"):
         directory.mkdir(parents=True)
         (directory / "data").write_text("keep local records")
     (queue / "link").symlink_to(logs, target_is_directory=True)
     config = {
         "extensions": {
             "health_check": {"endpoint": "127.0.0.1:13133"},
+            "file_storage/journald": {"directory": str(queue / "journald")},
             "file_storage": {
                 "directory": str(queue / "used/nested"),
                 "compaction": {"directory": str(queue / "compact")},
@@ -2646,6 +2697,7 @@ def test_collector_confirm_cleans_only_unused_queues(
         assert (queue / "unused").exists() == (state not in ("portal", "versions", "no-storage"))
     assert (queue / "used/nested/data").exists() == (state != "no-storage")
     assert (queue / "compact/data").exists() == (state != "no-storage")
+    assert (queue / "journald/data").exists() == (state != "no-storage")
     assert (logs / "removed/data").read_text() == "keep local records"
     assert (queue / "link").is_symlink()
 

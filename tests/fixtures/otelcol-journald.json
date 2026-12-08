@@ -1,0 +1,51 @@
+{
+  "receivers": {
+    "journald/power": {
+      "matches": [
+        {
+          "_TRANSPORT": "kernel"
+        }
+      ],
+      "grep": "Undervoltage detected|Voltage normalised",
+      "start_at": "beginning",
+      "storage": "file_storage/journald",
+      "convert_to_semantic_conventions": true
+    }
+  },
+  "extensions": {
+    "file_storage/journald": {
+      "directory": "/var/lib/palmimo/otelcol-state/queue/journald"
+    },
+    "health_check": {
+      "endpoint": "127.0.0.1:13133"
+    }
+  },
+  "exporters": {
+    "file": {
+      "path": "/var/log/palmimo/telemetry/power.jsonl",
+      "format": "json"
+    }
+  },
+  "service": {
+    "extensions": [
+      "file_storage/journald",
+      "health_check"
+    ],
+    "telemetry": {
+      "metrics": {
+        "level": "none"
+      }
+    },
+    "pipelines": {
+      "logs": {
+        "receivers": [
+          "journald/power"
+        ],
+        "exporters": [
+          "file"
+        ],
+        "processors": []
+      }
+    }
+  }
+}

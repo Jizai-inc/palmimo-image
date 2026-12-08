@@ -243,3 +243,89 @@ jobs:
         with:
           name: otelcol-inventory
           path: platform/otelcol-inventory.json
+
+  otelcol_journald:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      - name: Validate and export a kernel power event with the pinned Collector
+        run: |
+          uv run python - <<'PYTHON'
+          import contextlib
+          import getpass
+          import json
+          import os
+          import signal
+          import subprocess
+          import tempfile
+          import time
+          from pathlib import Path
+
+          from tools.generate_otelcol_inventory import DEFAULT_MANIFEST, fetch_collector
+
+          with tempfile.TemporaryDirectory() as temporary:
+              work = Path(temporary)
+              collector = fetch_collector(DEFAULT_MANIFEST, work)
+              config = json.loads(Path("tests/fixtures/otelcol-journald.json").read_text())
+              storage = work / "journald"
+              storage.mkdir(mode=0o750)
+              output = work / "power.jsonl"
+              config["extensions"]["file_storage/journald"]["directory"] = str(storage)
+              config["exporters"]["file"]["path"] = str(output)
+              snapshot = work / "config.json"
+              snapshot.write_text(json.dumps(config))
+              subprocess.run([str(collector), "validate", f"--config={snapshot}"], check=True)
+              if not Path("/dev/kmsg").is_char_device():
+                  print("::warning::/dev/kmsg is unavailable; validate passed, kernel export check skipped")
+                  raise SystemExit(0)
+              message = f"hwmon hwmon3: Undervoltage detected! (ci {time.time_ns()})"
+              injection = subprocess.run(
+                  ["sudo", "tee", "/dev/kmsg"], input=f"<2>{message}\n", text=True, capture_output=True
+              )
+              if injection.returncode:
+                  print(f"::warning::Kernel injection unavailable; validate passed: {injection.stderr.strip()}")
+              else:
+                  subprocess.run(["sudo", "journalctl", "--sync"], check=True)
+                  # sudo initializes journal access for the child without changing the runner account.
+                  process = subprocess.Popen(
+                      ["sudo", "-u", getpass.getuser(), "-g", "systemd-journal", str(collector), f"--config={snapshot}"],
+                      start_new_session=True,
+                  )
+                  try:
+                      deadline = time.monotonic() + 20
+                      found = False
+                      while time.monotonic() < deadline:
+                          if process.poll() is not None:
+                              raise RuntimeError(f"Collector exited early: {process.returncode}")
+                          if output.exists():
+                              for line in output.read_text().splitlines():
+                                  try:
+                                      batch = json.loads(line)
+                                  except json.JSONDecodeError:
+                                      continue
+                                  for resource in batch.get("resourceLogs", []):
+                                      for scope in resource.get("scopeLogs", []):
+                                          for record in scope.get("logRecords", []):
+                                              if record.get("body", {}).get("stringValue") == message:
+                                                  assert record["severityNumber"] == 18, record
+                                                  assert record["severityText"] == "crit", record
+                                                  found = True
+                          if found:
+                              break
+                          time.sleep(0.5)
+                      assert found, "kernel power event missing from exported log bodies"
+                      print("Kernel power event exported as a string body with ERROR2 severity")
+                  finally:
+                      with contextlib.suppress(ProcessLookupError):
+                          os.killpg(process.pid, signal.SIGINT)
+                      try:
+                          process.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          with contextlib.suppress(ProcessLookupError):
+                              os.killpg(process.pid, signal.SIGKILL)
+                          process.wait()
+          PYTHON
