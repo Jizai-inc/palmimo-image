@@ -243,3 +243,120 @@ jobs:
         with:
           name: otelcol-inventory
           path: platform/otelcol-inventory.json
+
+  otelcol_journald:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      - name: Validate power collection and resume from the saved journal cursor
+        run: |
+          uv run python - <<'PYTHON'
+          import contextlib
+          import getpass
+          import json
+          import os
+          import signal
+          import subprocess
+          import tempfile
+          import time
+          from pathlib import Path
+
+          from tools.generate_otelcol_inventory import DEFAULT_MANIFEST, fetch_collector
+
+          def records(output):
+              result = []
+              if output.exists():
+                  for line in output.read_text().splitlines():
+                      try:
+                          batch = json.loads(line)
+                      except json.JSONDecodeError:
+                          continue
+                      for resource in batch.get("resourceLogs", []):
+                          for scope in resource.get("scopeLogs", []):
+                              result.extend(scope.get("logRecords", []))
+              return result
+
+          def wait_for_message(process, output, message):
+              deadline = time.monotonic() + 30
+              while time.monotonic() < deadline:
+                  if process.poll() is not None:
+                      raise RuntimeError(f"Collector exited early: {process.returncode}")
+                  if any(record.get("body", {}).get("stringValue") == message for record in records(output)):
+                      return
+                  time.sleep(0.5)
+              raise RuntimeError("kernel power event missing from exported log bodies")
+
+          @contextlib.contextmanager
+          def running(collector, snapshot):
+              # sudo initializes journal access for the child without changing the runner account.
+              process = subprocess.Popen(
+                  ["sudo", "-u", getpass.getuser(), "-g", "systemd-journal", str(collector), f"--config={snapshot}"],
+                  start_new_session=True,
+              )
+              try:
+                  yield process
+              finally:
+                  with contextlib.suppress(ProcessLookupError):
+                      os.killpg(process.pid, signal.SIGINT)
+                  try:
+                      process.wait(timeout=15)
+                  except subprocess.TimeoutExpired:
+                      with contextlib.suppress(ProcessLookupError):
+                          os.killpg(process.pid, signal.SIGKILL)
+                      process.wait()
+                      raise RuntimeError("Collector failed to stop gracefully")
+                  assert process.returncode == 0, process.returncode
+
+          def inject(message, priority):
+              subprocess.run(["sudo", "tee", "/dev/kmsg"], input=f"<{priority}>{message}\n", text=True, check=True)
+              subprocess.run(["sudo", "journalctl", "--sync"], check=True)
+
+          with tempfile.TemporaryDirectory() as temporary:
+              work = Path(temporary)
+              collector = fetch_collector(DEFAULT_MANIFEST, work)
+              config = json.loads(Path("tests/fixtures/otelcol-journald.json").read_text())
+              for exporter in config["exporters"].values():
+                  if "path" in exporter:
+                      exporter["path"] = str(work / exporter["path"].lstrip("/"))
+                      Path(exporter["path"]).parent.mkdir(parents=True, exist_ok=True)
+              for extension in config["extensions"].values():
+                  for settings in (extension, extension.get("compaction", {})):
+                      if "directory" in settings:
+                          settings["directory"] = str(work / settings["directory"].lstrip("/"))
+                          Path(settings["directory"]).mkdir(parents=True, exist_ok=True)
+              snapshot = work / "config.json"
+              snapshot.write_text(json.dumps(config))
+              subprocess.run([str(collector), "validate", f"--config={snapshot}"], check=True)
+              # The Portal fixture includes an unreachable OTLP destination; export locally for the smoke check.
+              for pipeline in config["service"]["pipelines"].values():
+                  pipeline["exporters"] = [name for name in pipeline["exporters"] if name.startswith("file/")]
+              snapshot.write_text(json.dumps(config))
+              if not Path("/dev/kmsg").is_char_device():
+                  raise RuntimeError("/dev/kmsg is unavailable")
+              output = Path(config["exporters"]["file/local_logs"]["path"])
+              nonce = time.time_ns()
+              first = f"hwmon hwmon3: Undervoltage detected! (ci {nonce}-1)"
+              second = f"hwmon hwmon3: Voltage normalised (ci {nonce}-2)"
+              inject(first, 2)
+              with running(collector, snapshot) as process:
+                  wait_for_message(process, output, first)
+              first_records = records(output)
+              assert any(record.get("body", {}).get("stringValue") == first
+                         and record.get("severityNumber") == 18
+                         and record.get("severityText") == "crit" for record in first_records), first_records
+              output.rename(work / "first-run.jsonl")
+              inject(second, 6)
+              with running(collector, snapshot) as process:
+                  wait_for_message(process, output, second)
+              second_records = records(output)
+              assert not any(record.get("body", {}).get("stringValue") == first for record in second_records), second_records
+              assert sum(record.get("body", {}).get("stringValue") == second for record in second_records) == 1, second_records
+              assert any(record.get("body", {}).get("stringValue") == second
+                         and record.get("severityNumber") == 9
+                         and record.get("severityText") == "info" for record in second_records), second_records
+              print("Portal power configuration validated; cursor resumed without replay after restart")
+          PYTHON

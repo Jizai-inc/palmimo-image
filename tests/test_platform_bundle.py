@@ -2533,6 +2533,64 @@ def test_collector_launcher_falls_back_on_exception(
     assert not status.exists()
 
 
+def _portal_power_config(root: Path) -> dict:
+    config = json.loads((REPO_ROOT / "tests/fixtures/otelcol-journald.json").read_text())
+    for exporter in config["exporters"].values():
+        if "path" in exporter:
+            exporter["path"] = str(root / exporter["path"].lstrip("/"))
+    for extension in config["extensions"].values():
+        for settings in (extension, extension.get("compaction", {})):
+            if "directory" in settings:
+                settings["directory"] = str(root / settings["directory"].lstrip("/"))
+    return config
+
+
+@pytest.mark.parametrize(
+    "change,accepted",
+    [
+        ("canonical", True),
+        ("journalctl_path", False),
+        ("root_path", False),
+        ("grep", False),
+        ("dmesg", False),
+        ("name", False),
+    ],
+)
+def test_collector_launcher_accepts_only_canonical_journald(
+    collector_launch: tuple[dict[str, str], Path], change: str, accepted: bool
+) -> None:
+    env, root = collector_launch
+    config = _portal_power_config(root)
+    receiver = config["receivers"]["journald/power"]
+    if change == "name":
+        config["receivers"]["journald/other"] = config["receivers"].pop("journald/power")
+        config["service"]["pipelines"]["logs/power"]["receivers"] = ["journald/other"]
+    elif change != "canonical":
+        receiver[change] = {"journalctl_path": "/bin/true", "root_path": "/tmp", "grep": ".*", "dmesg": True}[change]
+    binary = root / "usr/local/bin/otelcol-k8s"
+    binary.write_text(
+        binary.read_text().replace(
+            'if [ "$1" = validate ]; then',
+            'if [ "$1" = validate ]; then\n'
+            'case "$(cat "${2#--config=}")" in *journald/power*)\n'
+            'test -d "$JOURNALD_STORAGE" || exit 1;; esac',
+        )
+    )
+    env["JOURNALD_STORAGE"] = str(root / "var/lib/palmimo/otelcol-state/queue/journald")
+    candidate = root / "var/lib/palmimo/otelcol/config.yaml"
+    candidate.write_text(json.dumps(config))
+    result = _launch_collector(env)
+    assert result.returncode == 0, result.stderr
+    status = json.loads((root / "run/palmimo-otelcol/status.json").read_text())
+    assert status["source"] == ("portal" if accepted else "default")
+    expected = candidate if accepted else root / "usr/lib/palmimo/otelcol/config.yaml"
+    _assert_collector_config_matches((root / "exec-config").read_bytes(), expected.read_bytes())
+    if accepted:
+        directory = root / "var/lib/palmimo/otelcol-state/queue/journald"
+        assert directory.is_dir()
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o750
+
+
 @pytest.mark.parametrize("umask", [0o027, 0o077])
 def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[str, str], Path], umask: int) -> None:
     env, root = collector_launch
@@ -2562,6 +2620,8 @@ def test_collector_launcher_creates_file_parents(collector_launch: tuple[dict[st
         "bad-status",
         "delete-error",
         "no-storage",
+        "power-off",
+        "status-write-error",
     ],
 )
 def test_collector_confirm_cleans_only_unused_queues(
@@ -2574,13 +2634,14 @@ def test_collector_confirm_cleans_only_unused_queues(
         (root / "var/lib/palmimo/otelcol/versions.env").write_text("PALMIMO_PORTAL_VERSION=0.3.4\n")
     queue = root / "var/lib/palmimo/otelcol-state/queue"
     logs = root / "var/log/palmimo/telemetry"
-    for directory in (queue / "used/nested", queue / "compact", queue / "unused", logs / "removed"):
+    for directory in (queue / "used/nested", queue / "compact", queue / "journald", queue / "unused", logs / "removed"):
         directory.mkdir(parents=True)
         (directory / "data").write_text("keep local records")
     (queue / "link").symlink_to(logs, target_is_directory=True)
     config = {
         "extensions": {
             "health_check": {"endpoint": "127.0.0.1:13133"},
+            "file_storage/journald": {"directory": str(queue / "journald")},
             "file_storage": {
                 "directory": str(queue / "used/nested"),
                 "compaction": {"directory": str(queue / "compact")},
@@ -2589,6 +2650,10 @@ def test_collector_confirm_cleans_only_unused_queues(
     }
     if state == "no-storage":
         config = {"extensions": {"health_check": {"endpoint": "127.0.0.1:13133"}}}
+    elif state == "power-off":
+        config["extensions"].pop("file_storage/journald")
+    elif state == "status-write-error":
+        config["receivers"] = {"journald/power": _portal_power_config(root)["receivers"]["journald/power"]}
     (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
     assert _launch_collector(env).returncode == 0
     status_path = root / "run/palmimo-otelcol/status.json"
@@ -2627,6 +2692,15 @@ def test_collector_confirm_cleans_only_unused_queues(
         else:
             (queue / "blocked/data").write_text("blocked")
             pytest.skip("filesystem permissions do not prevent deletion")
+    if state == "status-write-error":
+        replace = os.replace
+
+        def fail_status_write(source: str | Path, destination: str | Path) -> None:
+            if Path(destination) == status_path:
+                raise PermissionError("status is not writable")
+            replace(source, destination)
+
+        monkeypatch.setattr(os, "replace", fail_status_write)
     monkeypatch.setattr(http.client, "HTTPConnection", Health)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -2643,11 +2717,99 @@ def test_collector_confirm_cleans_only_unused_queues(
         assert (queue / "blocked/data").exists()
         assert not (queue / "unused").exists()
     else:
-        assert (queue / "unused").exists() == (state not in ("portal", "versions", "no-storage"))
+        assert (queue / "unused").exists() == (
+            state not in ("portal", "versions", "no-storage", "power-off", "status-write-error")
+        )
     assert (queue / "used/nested/data").exists() == (state != "no-storage")
     assert (queue / "compact/data").exists() == (state != "no-storage")
+    assert (queue / "journald/data").read_text() == "keep local records"
     assert (logs / "removed/data").read_text() == "keep local records"
     assert (queue / "link").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("persistent-readable", True),
+        pytest.param(
+            "persistent-unreadable",
+            False,
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0000"),
+        ),
+        ("runtime-readable", True),
+        pytest.param(
+            "runtime-unreadable", False, marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0000")
+        ),
+        ("missing", False),
+        ("disabled", None),
+        pytest.param(
+            "other-machine-unreadable",
+            True,
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0000"),
+        ),
+    ],
+)
+def test_collector_confirm_reports_journald_readability(
+    collector_launch: tuple[dict[str, str], Path], case: str, expected: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+
+    env, root = collector_launch
+    machine_id = "a" * 32
+    (root / "etc").mkdir()
+    (root / "etc/machine-id").write_text(machine_id + "\n")
+    config = _portal_power_config(root)
+    if case == "disabled":
+        config["receivers"].pop("journald/power")
+        config["service"]["pipelines"].pop("logs/power")
+    (root / "var/lib/palmimo/otelcol/config.yaml").write_text(json.dumps(config))
+    if case != "missing":
+        location = "run" if case.startswith("runtime") else "var"
+        journal = root / location / "log/journal" / machine_id / "system.journal"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"journal")
+        journal.chmod(0o000 if case in ("persistent-unreadable", "runtime-unreadable") else 0o600)
+
+    if case == "other-machine-unreadable":
+        other_journal = root / "var/log/journal" / ("b" * 32) / "system.journal"
+        other_journal.parent.mkdir(parents=True)
+        other_journal.write_bytes(b"old journal")
+        other_journal.chmod(0o000)
+
+    class Health:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def request(self, *args: object) -> None:
+            pass
+
+        def getresponse(self) -> types.SimpleNamespace:
+            return types.SimpleNamespace(status=200)
+
+        def close(self) -> None:
+            pass
+
+    assert _launch_collector(env).returncode == 0
+    status_path = root / "run/palmimo-otelcol/status.json"
+    before = json.loads(status_path.read_text())
+    monkeypatch.setattr(http.client, "HTTPConnection", Health)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["otelcol-launch", "confirm"])
+    try:
+        runpy.run_path(str(PLATFORM_DIR / "files/usr/lib/palmimo/otelcol-launch"), run_name="__main__")
+    finally:
+        if case != "missing":
+            journal.chmod(0o600)
+        if case == "other-machine-unreadable":
+            other_journal.chmod(0o600)
+    status = json.loads(status_path.read_text())
+    if expected is None:
+        assert "journald_readable" not in status
+    else:
+        assert status.pop("journald_readable") is expected
+    assert status == before
+    assert stat.S_IMODE(status_path.stat().st_mode) == 0o644
 
 
 def test_collector_install_enables_unit_and_preserves_portal_config(installed_root: tuple[Path, Path, Path]) -> None:
