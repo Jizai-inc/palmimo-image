@@ -845,10 +845,15 @@ platform 13 以上で Portal の「電源」がオンのとき、`journald/power
 受け口は名前・全設定が正本と一致するときだけ許可する。Portal が生成する正本の設定と
 launcher の許可内容は一致させる必要がある。
 読み位置は `file_storage/journald` の
-`/var/lib/palmimo/otelcol-state/queue/journald` に保存し、設定にある間は confirm も保持する。
+`/var/lib/palmimo/otelcol-state/queue/journald` に保存する。confirm は設定から外れても
+この読み位置を保持し、電源のオフ→オンで保存済みの該当行をすべて送り直すことを防ぐ。
 初回は保存済み journal の該当行をすべて読み、再起動後は保存した位置から続ける。
 ログは状態の照会ではないため、起動時にすでに続いている低電圧は、記録された行がなければ分からない。
 ユニットの `SupplementaryGroups=systemd-journal` で子プロセスの journalctl も journal を読める。
+confirm は電源の受け口があるとき、Collector と同じユーザーで system.journal を読み取りで開き、
+`status.json` の `journald_readable` に結果を書く（受け口がなければ項目もない）。
+`/var/log/journal/*/system.journal` を優先し、無ければ `/run/log/journal/*/system.journal` を調べる。
+選んだ側のファイルがすべて読めれば true、読めないものがあるか両方とも無ければ false とする。
 `ProtectSystem=strict` は読み取りを許し、`ProtectHome`・`PrivateTmp` は journal の
 `/run/log/journal`・`/var/log/journal` を隠さない。保存先は `StateDirectory` の下なので書き込める。
 
@@ -895,7 +900,8 @@ Portal の設定生成は基盤の範囲外。
 `queue/<送り先 id>/` に置く。ExecStartPost の `otelcol-launch confirm` は
 health を最大 45 秒待ち、正常かつ status の invocation と写しのハッシュが一致する
 Portal 設定のときだけ、設定のどの file storage にも使われていない直下の
-ディレクトリを削除する。compaction の置き場所と、使う場所の祖先も残す。
+ディレクトリを削除する（前述の journald の読み位置は除く）。
+compaction の置き場所と、使う場所の祖先も残す。
 既定の設定・health の時間切れ・確認不能な status では削除しない。
 health の時間切れはログを 1 行出し、status.json は変えない。
 削除の例外はログに出して続け、confirm は常に成功で終了する。

@@ -219,9 +219,11 @@ def select_config(
     candidate = device_path("/var/lib/palmimo/otelcol/config.yaml")
     try:
         data = candidate.read_bytes()
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        log(f"configuration missing: {error.strerror}")
         return default.read_bytes(), None, "default", "missing"
-    except OSError:
+    except OSError as error:
+        log(f"configuration unreadable: {error.strerror}")
         return default.read_bytes(), None, "default", "unreadable"
     try:
         config = json.loads(data)
@@ -237,10 +239,23 @@ def select_config(
                 parent.mkdir(mode=0o750)
                 parent.chmod(0o750)
         effective = with_versions(data, attributes)
-    except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as error:
+        # Filesystem and decoding exceptions can embed configured paths or bytes.
+        if isinstance(error, OSError):
+            detail = error.strerror or type(error).__name__
+        elif isinstance(error, UnicodeDecodeError):
+            detail = error.reason
+        elif isinstance(error, RecursionError):
+            detail = str(error)
+        elif isinstance(error, RuntimeError):
+            detail = "storage path could not be resolved"
+        else:
+            detail = str(error)
+        log(f"invalid configuration: {detail}")
         return default.read_bytes(), None, "default", "invalid"
     effective, reason = validate_config(snapshot, binary, data, effective, deadline)
     if reason:
+        log(f"configuration validation failed: {reason}")
         return default.read_bytes(), None, "default", reason
     return data, effective, "portal", None
 
@@ -315,6 +330,20 @@ def healthy() -> bool:
     return False
 
 
+def system_journal_readable() -> bool:
+    try:
+        for location in ("/var/log/journal", "/run/log/journal"):
+            journals = list(device_path(location).glob("*/system.journal"))
+            if journals:
+                for journal in journals:
+                    with journal.open("rb") as stream:
+                        stream.read(1)
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def confirm() -> None:
     try:
         if not healthy():
@@ -327,12 +356,19 @@ def confirm() -> None:
         data = (runtime / "config.yaml").read_bytes()
         if hashlib.sha256(data).hexdigest() != status["effective_sha256"]:
             return
-        _, used = storage_paths(json.loads(data))
+        config = json.loads(data)
+        if "journald/power" in config.get("receivers", {}):
+            status["journald_readable"] = system_journal_readable()
+            write_file(runtime / "status.json", json.dumps(status).encode(), 0o644)
+        _, used = storage_paths(config)
         queue = device_path("/var/lib/palmimo/otelcol-state/queue")
         if queue.is_symlink() or not queue.exists():
             return
         for child in queue.iterdir():
             try:
+                # Keep the cursor while power collection is off to avoid replaying retained journal entries.
+                if child.name == "journald":
+                    continue
                 if child.is_symlink() or not child.is_dir():
                     continue
                 resolved = child.resolve()

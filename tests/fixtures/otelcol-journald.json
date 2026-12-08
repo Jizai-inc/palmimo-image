@@ -1,18 +1,66 @@
 {
-  "receivers": {
-    "journald/power": {
-      "matches": [
-        {
-          "_TRANSPORT": "kernel"
-        }
-      ],
-      "grep": "Undervoltage detected|Voltage normalised",
-      "start_at": "beginning",
-      "storage": "file_storage/journald",
-      "convert_to_semantic_conventions": true
+  "exporters": {
+    "file/efgh5678_logs": {
+      "format": "json",
+      "path": "/var/log/palmimo/telemetry/expo/day1-logs.jsonl",
+      "rotation": {
+        "max_backups": 1,
+        "max_days": 0,
+        "max_megabytes": 4
+      }
+    },
+    "file/local_logs": {
+      "format": "json",
+      "path": "/var/log/palmimo/telemetry/logs.jsonl",
+      "rotation": {
+        "max_backups": 8,
+        "max_days": 14,
+        "max_megabytes": 32
+      }
+    },
+    "file/local_metrics": {
+      "format": "json",
+      "path": "/var/log/palmimo/telemetry/metrics.jsonl",
+      "rotation": {
+        "max_backups": 8,
+        "max_days": 14,
+        "max_megabytes": 32
+      }
+    },
+    "file/local_traces": {
+      "format": "json",
+      "path": "/var/log/palmimo/telemetry/traces.jsonl",
+      "rotation": {
+        "max_backups": 8,
+        "max_days": 14,
+        "max_megabytes": 32
+      }
+    },
+    "otlp_http/abcd1234": {
+      "compression": "gzip",
+      "endpoint": "http://127.0.0.1:9/v1",
+      "headers": {
+        "Authorization": "Bearer $${env:HOME} $$x"
+      },
+      "retry_on_failure": {
+        "max_elapsed_time": 0
+      },
+      "sending_queue": {
+        "queue_size": 5592405,
+        "sizer": "bytes",
+        "storage": "file_storage/abcd1234"
+      }
     }
   },
   "extensions": {
+    "file_storage/abcd1234": {
+      "compaction": {
+        "directory": "/var/lib/palmimo/otelcol-state/queue/abcd1234",
+        "on_start": true
+      },
+      "create_directory": true,
+      "directory": "/var/lib/palmimo/otelcol-state/queue/abcd1234"
+    },
     "file_storage/journald": {
       "directory": "/var/lib/palmimo/otelcol-state/queue/journald"
     },
@@ -20,31 +68,133 @@
       "endpoint": "127.0.0.1:13133"
     }
   },
-  "exporters": {
-    "file": {
-      "path": "/var/log/palmimo/telemetry/power.jsonl",
-      "format": "json"
+  "processors": {
+    "batch": {
+      "send_batch_max_size": 1024,
+      "send_batch_size": 512,
+      "timeout": "5s"
+    },
+    "memory_limiter": {
+      "check_interval": "1s",
+      "limit_mib": 96,
+      "spike_limit_mib": 24
+    },
+    "resource_detection": {
+      "detectors": [
+        "system"
+      ],
+      "override": false,
+      "system": {
+        "hostname_sources": [
+          "os"
+        ]
+      }
+    }
+  },
+  "receivers": {
+    "host_metrics": {
+      "collection_interval": "10s",
+      "scrapers": {
+        "cpu": {},
+        "filesystem": {},
+        "hardware": {},
+        "load": {},
+        "memory": {},
+        "network": {},
+        "paging": {},
+        "processes": {},
+        "system": {}
+      }
+    },
+    "journald/power": {
+      "convert_to_semantic_conventions": true,
+      "grep": "Undervoltage detected|Voltage normalised",
+      "matches": [
+        {
+          "_TRANSPORT": "kernel"
+        }
+      ],
+      "start_at": "beginning",
+      "storage": "file_storage/journald"
+    },
+    "otlp": {
+      "protocols": {
+        "http": {
+          "endpoint": "127.0.0.1:4318"
+        }
+      }
     }
   },
   "service": {
     "extensions": [
+      "health_check",
       "file_storage/journald",
-      "health_check"
+      "file_storage/abcd1234"
     ],
+    "pipelines": {
+      "logs": {
+        "exporters": [
+          "file/local_logs",
+          "otlp_http/abcd1234",
+          "file/efgh5678_logs"
+        ],
+        "processors": [
+          "memory_limiter",
+          "resource_detection",
+          "batch"
+        ],
+        "receivers": [
+          "otlp"
+        ]
+      },
+      "logs/power": {
+        "exporters": [
+          "file/local_logs",
+          "otlp_http/abcd1234",
+          "file/efgh5678_logs"
+        ],
+        "processors": [
+          "memory_limiter",
+          "resource_detection",
+          "batch"
+        ],
+        "receivers": [
+          "journald/power"
+        ]
+      },
+      "metrics": {
+        "exporters": [
+          "file/local_metrics",
+          "otlp_http/abcd1234"
+        ],
+        "processors": [
+          "memory_limiter",
+          "resource_detection",
+          "batch"
+        ],
+        "receivers": [
+          "otlp",
+          "host_metrics"
+        ]
+      },
+      "traces": {
+        "exporters": [
+          "file/local_traces",
+          "otlp_http/abcd1234"
+        ],
+        "processors": [
+          "memory_limiter",
+          "resource_detection",
+          "batch"
+        ],
+        "receivers": [
+          "otlp"
+        ]
+      }
+    },
     "telemetry": {
       "metrics": {
         "level": "none"
-      }
-    },
-    "pipelines": {
-      "logs": {
-        "receivers": [
-          "journald/power"
-        ],
-        "exporters": [
-          "file"
-        ],
-        "processors": []
       }
     }
   }
