@@ -8,9 +8,9 @@
       "file": "face_serial_v1.bin.gz"
     },
     "2": {
-      "version": "2.0.0+74dd54ad",
-      "sha256": "9b5278ee1c896ad32894aabbecce9a2064a7f2a0fd915b46b3c30d175ca2fe99",
-      "source_commit": "74dd54adec10bcdada84305fcd66c8a224f54b95",
+      "version": "2.0.0+538b9d9b",
+      "sha256": "d87c545610aa1c8056e5cb1b4f5f35dee0e18c61f4e0886608724e7f868e8ae7",
+      "source_commit": "538b9d9b45439e5a5537dcbbbe8f32a64e1dd8e6",
       "file": "face_serial_v2.bin.gz"
     }
   }

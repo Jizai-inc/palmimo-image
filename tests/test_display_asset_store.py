@@ -762,22 +762,19 @@ def test_sync_rejects_invalid_standard_directory_entries(
     assert not flash.puts and not flash.deleted
 
 
-def test_standard_assets_sync_as_complete_set(
+def test_shipped_standard_assets_sync_as_complete_set(
     rig: tuple[Any, Flash], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths, flash = rig
-    shipped = SCRIPT.parents[2] / "share/palmimo/display-assets"
-    catalog = json.loads((shipped / "catalog.json").read_text())
+    paths.catalog = SCRIPT.parents[2] / "share/palmimo/display-assets"
+    catalog = json.loads((paths.catalog / "catalog.json").read_text())
     vocabulary = {entry["id"] for entry in catalog["assets"]}
-    files = {f"palmimo/{path.stem}": paths.catalog / path.name for path in shipped.glob("*.bin")}
+    files = {f"palmimo/{path.stem}": path for path in paths.catalog.glob("*.bin")}
     systems = {"palmimo/system.idle", "palmimo/system.sleep", "palmimo/system.wake"}
     assert len(catalog["assets"]) == len(vocabulary) == 14
     assert len(files) == 17
     assert set(files) - vocabulary == systems
     assert vocabulary <= files.keys()
-    (paths.catalog / "catalog.json").write_text(json.dumps(catalog))
-    for index, path in enumerate(files.values()):
-        path.write_bytes(asset(value=index))
     code, result = invoke(monkeypatch, capsys, "sync", "--json")
     assert code == 0, result
     assert set(result["put"]) == set(files)
