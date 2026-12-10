@@ -75,6 +75,126 @@ def test_lottie_conversion_can_be_inspected(tmp_path: Path, fixture: str) -> Non
     assert converted["crc32"] == f"{zlib.crc32(blob):08x}"
 
 
+@pytest.mark.parametrize("ip", [0, 12.25])
+@pytest.mark.parametrize(
+    "markers,frame,flags",
+    [
+        (None, None, 0),
+        ([], None, 0),
+        ([{"cm": "loop", "tm": 30.1, "dr": "ignored"}], 30.1, 0),
+        ([{"cm": "loop", "tm": "ip"}], None, 0),
+        ([{"cm": "once", "tm": {"ignored": True}, "dr": None}], None, 1),
+    ],
+)
+def test_lottie_markers_set_playback_header(
+    tmp_path: Path, ip: float, markers: Any, frame: float | None, flags: int
+) -> None:
+    doc = composition()
+    doc["ip"] = ip
+    if markers is not None:
+        doc["markers"] = copy.deepcopy(markers)
+        if markers and markers[0].get("tm") == "ip":
+            doc["markers"][0]["tm"] = ip
+    code, result, output = convert_json(tmp_path, doc)
+    assert code == 0, result
+    expected = struct.unpack("<f", struct.pack("<f", ip if frame is None else frame))[0]
+    blob = output.read_bytes()
+    assert struct.unpack_from("<I", blob, 32)[0] == 96
+    assert struct.unpack_from("<fI", blob, 88) == (expected, flags)
+    assert result["playback"] == {"loop_frame": expected, "once": bool(flags)}
+    assert run_cli("inspect", output) == (0, result)
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        None,
+        {},
+        "loop",
+        [None],
+        [[]],
+        ["loop"],
+        [{}],
+        [{"cm": None}],
+        [{"cm": 1}],
+        [{"cm": "loop", "tm": 30}, {"cm": "loop", "tm": 40}],
+        [{"cm": "once"}, {"cm": "once"}],
+        [{"cm": "loop", "tm": 30}, {"cm": "once"}],
+        [{"cm": "once"}, {"cm": "loop", "tm": 30}],
+        *(
+            [{"cm": "loop", "tm": tm}]
+            for tm in [None, True, "30", -1, 90, 91, float("nan"), float("inf"), -float("inf"), 89.9999999]
+        ),
+        [{"cm": "loop", "tm": []}],
+        [{"cm": "loop", "tm": {}}],
+        [{"cm": "loop"}],
+    ],
+)
+def test_lottie_rejects_invalid_loop_markers(tmp_path: Path, markers: Any) -> None:
+    doc = composition()
+    doc["markers"] = markers
+    code, result, output = convert_json(tmp_path, doc)
+    assert code == 2, result
+    assert not output.exists()
+    assert {error["code"] for error in result["errors"]} == {"loop_marker"}
+
+
+@pytest.mark.parametrize(
+    "name,warn",
+    [("comment", False), ("", False), ("looping", False), ("Loop", True), (" ONCE ", True), ("loop ", True)],
+)
+def test_lottie_ignores_other_marker_names(tmp_path: Path, name: str, warn: bool) -> None:
+    doc = composition()
+    doc["markers"] = [{"cm": name, "tm": "ignored"}, {"cm": "once"}]
+    code, result, output = convert_json(tmp_path, doc)
+    assert code == 0, result
+    assert struct.unpack_from("<fI", output.read_bytes(), 88) == (0, 1)
+    assert bool(result["warnings"]) is warn
+    assert run_cli("inspect", output)[1]["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "frame,flags", [(-1, 0), (90, 0), (91, 0), (float("nan"), 0), (float("inf"), 0), (0, 2), (0, 0x80000000), (30, 1)]
+)
+def test_inspect_rejects_invalid_playback_header(tmp_path: Path, frame: float, flags: int) -> None:
+    code, result, output = convert_json(tmp_path, composition())
+    assert code == 0, result
+    blob = bytearray(output.read_bytes())
+    struct.pack_into("<fI", blob, 88, frame, flags)
+    refresh_crc(blob)
+    output.write_bytes(blob)
+    assert run_cli("inspect", output)[0] == 2
+
+
+@pytest.mark.parametrize("payload_size", [0, 16])
+def test_inspect_rejects_old_spaf_header(tmp_path: Path, payload_size: int) -> None:
+    header_size = struct.calcsize("<4s4I3f12IiHH")
+    blob = bytearray(
+        struct.pack(
+            "<4s4I3f12IiHH",
+            b"SPAF",
+            2,
+            1,
+            header_size + payload_size,
+            0,
+            30,
+            0,
+            90,
+            *([header_size, 0] * 5),
+            header_size,
+            payload_size,
+            -1,
+            0,
+            0,
+        )
+        + bytes(payload_size)
+    )
+    refresh_crc(blob)
+    output = tmp_path / "old.bin"
+    output.write_bytes(blob)
+    assert run_cli("inspect", output)[0] == 2
+
+
 def test_lottie_slots_survive_conversion(tmp_path: Path) -> None:
     code, result, output = convert_json(tmp_path, composition())
     assert code == 0, result
@@ -195,6 +315,19 @@ def test_shared_fill_unproven_merges_are_rejected(tmp_path: Path, damage: str) -
     assert code == 2
     assert not output.exists()
     assert all(e["path"].startswith("$.layers[0].shapes[") and e["message"] for e in result["errors"])
+
+
+def test_lottie_reports_marker_and_unsupported_errors_together(tmp_path: Path) -> None:
+    doc = composition()
+    doc["layers"] = [{"ty": ty, "nm": f"unsupported-{ty}", "ks": {}} for ty in (1, 2, 5)]
+    doc["markers"] = [{"cm": "loop"}]
+    code, result, output = convert_json(tmp_path, doc)
+    assert code == 2
+    assert not output.exists()
+    assert {error["code"] for error in result["errors"]} == {"unsupported", "loop_marker"}
+    assert {error["path"] for error in result["errors"] if error["code"] == "unsupported"} == {
+        f"$.layers[{index}].ty" for index in range(3)
+    }
 
 
 def test_lottie_reports_all_unsupported_features(tmp_path: Path) -> None:
@@ -462,7 +595,7 @@ def test_inspect_rejects_corrupt_assets(tmp_path: Path, kind: str, damage: str) 
         blob[-1] ^= 1
     else:
         if kind == "vector":
-            positions = {"offset": 72, "reference": 88, "numeric": 20, "version": 4}
+            positions = {"offset": 72, "reference": 96, "numeric": 20, "version": 4}
             values = {"offset": 0xFFFFFFFC, "reference": 0, "numeric": 0x7FC00000, "version": 3}
         else:
             positions = {"offset": 64, "reference": 68, "numeric": 52, "version": 4}
@@ -988,7 +1121,7 @@ def test_bottom_blur_header_and_inspection(tmp_path: Path, animated: bool, scale
     assert run_cli("inspect", output) == (0, result)
     blob = output.read_bytes()
     track, draws, node = struct.unpack_from("<iHH", blob, 80)
-    assert struct.unpack_from("<I", blob, 32)[0] == 88
+    assert struct.unpack_from("<I", blob, 32)[0] == 96
     assert result["blur"] == {"draws": 1, "node": node, "sigma_px": [12.0, 36.0] if animated else [12.0, 12.0]}
     assert track_values(blob, track)[0] == (40,)
     offset = struct.unpack_from("<I", blob, 40)[0]
@@ -1108,16 +1241,16 @@ def test_no_blur_preserves_legacy_fixture_bytes(tmp_path: Path) -> None:
         new = output.read_bytes()
         assert struct.unpack_from("<iHH", new, 80) == (-1, 0, 0)
         assert "blur" not in result
-        old = bytearray(new[:80] + new[88:])
+        old = bytearray(new[:80] + new[96:])
         for position in (32, 40, 48, 56, 64, 72):
-            struct.pack_into("<I", old, position, struct.unpack_from("<I", new, position)[0] - 8)
+            struct.pack_into("<I", old, position, struct.unpack_from("<I", new, position)[0] - 16)
         keys, count = struct.unpack_from("<2I", old, 56)
         slots, slot_count = struct.unpack_from("<2I", old, 64)
         for position in [
             *(keys + i * 32 + p for i in range(count) for p in range(8, 32, 4)),
             *(slots + i * 12 for i in range(slot_count)),
         ]:
-            struct.pack_into("<I", old, position, struct.unpack_from("<I", old, position)[0] - 8)
+            struct.pack_into("<I", old, position, struct.unpack_from("<I", old, position)[0] - 16)
         struct.pack_into("<I", old, 12, len(old))
         refresh_crc(old)
         assert hashlib.sha256(old).hexdigest() == digest

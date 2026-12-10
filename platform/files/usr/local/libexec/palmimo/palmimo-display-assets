@@ -165,8 +165,10 @@ def blur_active_range(ip: float, op: float, node: tuple[float, float, float, flo
     return (max(ip, nip) - start) / stretch, (min(op, nop) - start) / stretch
 
 
-def inspect_spaf(blob: bytes) -> tuple[dict[str, dict[str, int]], dict[str, int], dict[str, Any] | None]:
-    require(len(blob) >= 88, "truncated", "$", "SPAF header requires 88 bytes")
+def inspect_spaf(
+    blob: bytes,
+) -> tuple[dict[str, dict[str, int]], dict[str, int], dict[str, Any] | None, dict[str, Any]]:
+    require(len(blob) >= 96, "truncated", "$", "SPAF header requires 96 bytes")
     version, kind, total, crc = struct.unpack_from("<4I", blob, 4)
     require(version == 2 and kind == 1, "version", "$", "Unsupported SPAF version or kind")
     require(total == len(blob) and total <= 1_048_576 and total % 4 == 0, "length", "$", "Invalid SPAF length")
@@ -178,8 +180,15 @@ def inspect_spaf(blob: bytes) -> tuple[dict[str, dict[str, int]], dict[str, int]
         "$",
         "Invalid composition time",
     )
+    loop_frame, flags = struct.unpack_from("<fI", blob, 88)
+    require(
+        ip <= loop_frame < op and flags in (0, 1) and (flags == 0 or loop_frame == ip),
+        "loop_marker",
+        "$",
+        "Invalid SPAF playback header",
+    )
     tables: list[list[tuple[Any, ...]]] = []
-    cursor = 88
+    cursor = 96
     for i, (fmt, limit) in enumerate(
         zip(("<6i4f", "<5I6i2I4i", "<3Ii", "<fI6I", "<3I"), (32, 8, 256, 2048, 32), strict=True)
     ):
@@ -356,7 +365,7 @@ def inspect_spaf(blob: bytes) -> tuple[dict[str, dict[str, int]], dict[str, int]
                 blur_active_range(ip, op, nodes[blur_node][6:10]),
             ),
         }
-    return params, {"fill": fills, "stroke": len(draws) - fills}, blur
+    return params, {"fill": fills, "stroke": len(draws) - fills}, blur, {"loop_frame": loop_frame, "once": bool(flags)}
 
 
 def image_warnings(kind: str, scans: list[int]) -> list[dict[str, str]]:
@@ -426,7 +435,8 @@ def inspect(blob: bytes) -> dict[str, Any]:
     require(len(blob) <= MAX_FILE, "limit", "$", "Asset exceeds display storage")
     details: dict[str, Any] = {}
     if blob[:4] == b"SPAF":
-        params, draws, blur = inspect_spaf(blob)
+        params, draws, blur, playback = inspect_spaf(blob)
+        details["playback"] = playback
         if blur is not None:
             details["blur"] = blur
         details["draws"] = draws
@@ -576,6 +586,9 @@ class Lottie:
         self.blur_track = -1
         self.blur_draws = 0
         self.blur_easing_errors: list[dict[str, str]] = []
+        self.warnings: list[dict[str, str]] = []
+        self.loop_frame = 0.0
+        self.flags = 0
 
     def error(self, layer: str, feature: str, path: str, code: str = "unsupported") -> None:
         self.errors.append({"code": code, "path": path, "message": f"{layer}: {feature}"})
@@ -1434,6 +1447,8 @@ class Lottie:
             and doc["ip"] < doc["op"]
         ):
             self.error("<composition>", "invalid fps or composition time", "$", "numeric")
+        else:
+            self.read_markers()
         for i in reversed(range(len(layers))):
             layer, path = layers[i], f"$.layers[{i}]"
             if layer.get("hd"):
@@ -1462,6 +1477,48 @@ class Lottie:
         self.check_errors()
         return self.serialize()
 
+    def read_markers(self) -> None:
+        markers = self.doc.get("markers", [])
+        if not isinstance(markers, list):
+            self.error("<composition>", "Expected a marker array", "$.markers", "loop_marker")
+            return
+        ip, op = self.doc["ip"], self.doc["op"]
+        self.loop_frame = ip
+        selected = False
+        for index, marker in enumerate(markers):
+            path = f"$.markers[{index}]"
+            if not isinstance(marker, dict):
+                self.error("<composition>", "Expected a marker object", path, "loop_marker")
+                continue
+            name = marker.get("cm")
+            if not isinstance(name, str):
+                self.error("<composition>", "Expected a marker name", path + ".cm", "loop_marker")
+                continue
+            if name not in ("loop", "once"):
+                if name.strip().lower() in ("loop", "once"):
+                    self.warnings.append(
+                        {
+                            "code": "loop_marker",
+                            "message": f"Ignored marker {name!r}; use exactly 'loop' or 'once'.",
+                        }
+                    )
+                continue
+            if selected:
+                self.error("<composition>", "Use at most one loop or once marker", path, "loop_marker")
+            selected = True
+            if name == "once":
+                self.flags = 1
+                continue
+            tm = marker.get("tm")
+            if not (isinstance(tm, (int, float)) and not isinstance(tm, bool) and ip <= tm < op):
+                self.error("<composition>", "Loop time must satisfy ip <= tm < op", path + ".tm", "loop_marker")
+                continue
+            ip32, tm32, op32 = struct.unpack("<3f", struct.pack("<3f", ip, tm, op))
+            if not ip32 <= tm32 < op32:
+                self.error("<composition>", "Loop time must remain in range as float32", path + ".tm", "loop_marker")
+                continue
+            self.loop_frame = tm32
+
     def compile_layer(self, layer: dict[str, Any], path: str, index: int) -> None:
         if layer.get("ty") != 4:
             return
@@ -1488,7 +1545,7 @@ class Lottie:
     def serialize(self) -> bytes:
         keys = [k for t in self.tracks for k in t["keys"]]
         slots = list(dict.fromkeys((t["slot"], t["dim"]) for t in self.tracks if t["slot"]))
-        offsets = [88]
+        offsets = [96]
         counts = (len(self.nodes), len(self.draws), len(self.tracks), len(keys), len(slots))
         for count, stride in zip(counts, (40, 68, 16, 32, 12), strict=True):
             offsets.append(offsets[-1] + count * stride)
@@ -1537,11 +1594,11 @@ class Lottie:
         body.extend(payload)
         fields = [x for pair in zip(offsets[:5], counts, strict=True) for x in pair]
         header = struct.pack(
-            "<4s4I3f12IiHH",
+            "<4s4I3f12IiHHfI",
             b"SPAF",
             2,
             1,
-            88 + len(body),
+            96 + len(body),
             0,
             self.doc["fr"],
             self.doc["ip"],
@@ -1552,6 +1609,8 @@ class Lottie:
             self.blur_track,
             self.blur_draws,
             self.blur_layer["node"] if self.blur_layer else 0,
+            self.loop_frame,
+            self.flags,
         )
         blob = bytearray(header + body)
         struct.pack_into("<I", blob, 16, zlib.crc32(blob))
@@ -1593,6 +1652,8 @@ def main() -> int:
             )
             blob = convert_image(args.input)
         result = inspect(blob)
+        if args.command == "convert" and args.input.suffix.lower() == ".json":
+            result["warnings"].extend(compiler.warnings)
         if args.command == "convert":
             # Validation precedes replacement so rejected input cannot destroy a previous asset.
             temp: str | None = None
