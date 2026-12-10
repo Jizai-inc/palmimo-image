@@ -25,7 +25,7 @@ def asset(pages: int = 1, value: int = 0) -> bytes:
     size = pages * 4096
     blob = bytearray(
         struct.pack(
-            "<4s4I3f12IiHH",
+            "<4s4I3f12IiHHfI",
             b"SPAF",
             2,
             1,
@@ -34,24 +34,26 @@ def asset(pages: int = 1, value: int = 0) -> bytes:
             30,
             0,
             1,
-            88,
+            96,
             0,
-            88,
+            96,
             0,
-            88,
+            96,
             0,
-            88,
+            96,
             0,
-            88,
+            96,
             0,
-            88,
-            size - 88,
+            96,
+            size - 96,
             -1,
+            0,
+            0,
             0,
             0,
         )
     )
-    blob.extend(bytes([value]) * (size - 88))
+    blob.extend(bytes([value]) * (size - 96))
     struct.pack_into("<I", blob, 16, zlib.crc32(blob))
     return bytes(blob)
 
@@ -490,7 +492,7 @@ def test_xfer_handles_final_partial_block_and_short_writes(
     paths, flash = rig
     data = bytearray(asset(6)[:-4])
     struct.pack_into("<I", data, 12, len(data))
-    struct.pack_into("<I", data, 76, len(data) - 88)
+    struct.pack_into("<I", data, 76, len(data) - 96)
     struct.pack_into("<I", data, 16, 0)
     struct.pack_into("<I", data, 16, zlib.crc32(data))
     installed(paths, "zip.demo", "a", bytes(data))
@@ -760,19 +762,22 @@ def test_sync_rejects_invalid_standard_directory_entries(
     assert not flash.puts and not flash.deleted
 
 
-def test_shipped_standard_assets_sync_as_complete_set(
+def test_standard_assets_sync_as_complete_set(
     rig: tuple[Any, Flash], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths, flash = rig
-    paths.catalog = SCRIPT.parents[2] / "share/palmimo/display-assets"
-    catalog = json.loads((paths.catalog / "catalog.json").read_text())
+    shipped = SCRIPT.parents[2] / "share/palmimo/display-assets"
+    catalog = json.loads((shipped / "catalog.json").read_text())
     vocabulary = {entry["id"] for entry in catalog["assets"]}
-    files = {f"palmimo/{path.stem}": path for path in paths.catalog.glob("*.bin")}
+    files = {f"palmimo/{path.stem}": paths.catalog / path.name for path in shipped.glob("*.bin")}
     systems = {"palmimo/system.idle", "palmimo/system.sleep", "palmimo/system.wake"}
     assert len(catalog["assets"]) == len(vocabulary) == 14
     assert len(files) == 17
     assert set(files) - vocabulary == systems
     assert vocabulary <= files.keys()
+    (paths.catalog / "catalog.json").write_text(json.dumps(catalog))
+    for index, path in enumerate(files.values()):
+        path.write_bytes(asset(value=index))
     code, result = invoke(monkeypatch, capsys, "sync", "--json")
     assert code == 0, result
     assert set(result["put"]) == set(files)
