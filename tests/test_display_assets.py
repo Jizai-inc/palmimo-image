@@ -317,6 +317,19 @@ def test_shared_fill_unproven_merges_are_rejected(tmp_path: Path, damage: str) -
     assert all(e["path"].startswith("$.layers[0].shapes[") and e["message"] for e in result["errors"])
 
 
+def test_lottie_reports_marker_and_unsupported_errors_together(tmp_path: Path) -> None:
+    doc = composition()
+    doc["layers"] = [{"ty": ty, "nm": f"unsupported-{ty}", "ks": {}} for ty in (1, 2, 5)]
+    doc["markers"] = [{"cm": "loop"}]
+    code, result, output = convert_json(tmp_path, doc)
+    assert code == 2
+    assert not output.exists()
+    assert {error["code"] for error in result["errors"]} == {"unsupported", "loop_marker"}
+    assert {error["path"] for error in result["errors"] if error["code"] == "unsupported"} == {
+        f"$.layers[{index}].ty" for index in range(3)
+    }
+
+
 def test_lottie_reports_all_unsupported_features(tmp_path: Path) -> None:
     doc = composition()
     layer = doc["layers"][0]

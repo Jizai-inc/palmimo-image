@@ -1479,15 +1479,21 @@ class Lottie:
 
     def read_markers(self) -> None:
         markers = self.doc.get("markers", [])
-        require(isinstance(markers, list), "loop_marker", "$.markers", "Expected a marker array")
+        if not isinstance(markers, list):
+            self.error("<composition>", "Expected a marker array", "$.markers", "loop_marker")
+            return
         ip, op = self.doc["ip"], self.doc["op"]
         self.loop_frame = ip
         selected = False
         for index, marker in enumerate(markers):
             path = f"$.markers[{index}]"
-            require(isinstance(marker, dict), "loop_marker", path, "Expected a marker object")
+            if not isinstance(marker, dict):
+                self.error("<composition>", "Expected a marker object", path, "loop_marker")
+                continue
             name = marker.get("cm")
-            require(isinstance(name, str), "loop_marker", path + ".cm", "Expected a marker name")
+            if not isinstance(name, str):
+                self.error("<composition>", "Expected a marker name", path + ".cm", "loop_marker")
+                continue
             if name not in ("loop", "once"):
                 if name.strip().lower() in ("loop", "once"):
                     self.warnings.append(
@@ -1497,20 +1503,20 @@ class Lottie:
                         }
                     )
                 continue
-            require(not selected, "loop_marker", path, "Use at most one loop or once marker")
+            if selected:
+                self.error("<composition>", "Use at most one loop or once marker", path, "loop_marker")
             selected = True
             if name == "once":
                 self.flags = 1
                 continue
             tm = marker.get("tm")
-            require(
-                isinstance(tm, (int, float)) and not isinstance(tm, bool) and ip <= tm < op,
-                "loop_marker",
-                path + ".tm",
-                "Loop time must satisfy ip <= tm < op",
-            )
+            if not (isinstance(tm, (int, float)) and not isinstance(tm, bool) and ip <= tm < op):
+                self.error("<composition>", "Loop time must satisfy ip <= tm < op", path + ".tm", "loop_marker")
+                continue
             ip32, tm32, op32 = struct.unpack("<3f", struct.pack("<3f", ip, tm, op))
-            require(ip32 <= tm32 < op32, "loop_marker", path + ".tm", "Loop time must remain in range as float32")
+            if not ip32 <= tm32 < op32:
+                self.error("<composition>", "Loop time must remain in range as float32", path + ".tm", "loop_marker")
+                continue
             self.loop_frame = tm32
 
     def compile_layer(self, layer: dict[str, Any], path: str, index: int) -> None:
