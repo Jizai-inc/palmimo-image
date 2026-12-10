@@ -119,9 +119,10 @@ Lottie の `markers` は `[{"cm": "loop", "tm": 30, "dr": 0}]` のような配�
 `"Loop"` / `"loop "` のように大文字小文字や前後の空白だけ違う名前は無視するが、warnings に警告を返す。
 
 `once` はPLAYでだけ有効。`hold_ms` なしなら1回の再生が終わるとIDLEへ戻る。
-`once` と `hold_ms` を組み合わせると、再生後は最後のコマで保持し、`hold_ms` が経った時点でIDLEへ戻る
+`once` と `hold_ms` を組み合わせると、再生後は最後のコマ（`op - 1`、ただし `op - ip < 1` なら `ip`）で保持し、`hold_ms` が経った時点でIDLEへ戻る
 （再生途中で `hold_ms` が経ればその時点で戻る）。通常のループも `hold_ms` があればその時点で戻る。
 PLAY以外では `once` を無視する。IDLE / SLEEPは全体をくり返し、WAKEは従来どおり1回の再生でIDLEへ戻る。
+Lottieの表示対象は整数フレーム `[ip, op)` で、AEで作者が最後に見るコマとlottie-webの非ループ終端にFWも合わせる。
 画像・GIF（PIMG）には適用しない。
 
 ## 形式
