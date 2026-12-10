@@ -94,6 +94,36 @@ skewは既存の `unsupported`、値・次元などの不正は既存の `numeri
 - 複数フレームの GIF の各フレームの遅延は、パネルの書き換え（61.5Hz、1 回 16.24ms）の回数に直して PIMG に書く: `max(1, round(遅延 ms / 16.24))`。
   GIF の遅延が 0 または指定なしのフレームは 10ms とみなす（一般のブラウザと同じ扱い）。
 
+## Lottie の再生マーカー
+
+この節を変換器とプレビューが使うマーカー規則の正本とする。
+Lottie の `markers` は `[{"cm": "loop", "tm": 30, "dr": 0}]` のような配列で、
+`tm` と `dr` はコンポジションのフレーム単位。`cm` は大文字小文字を区別して完全一致で読む。
+
+| `cm` | 再生 | 読む値 |
+|---|---|---|
+| `"loop"` | 頭から1回再生し、その後は `[tm, op)` をくり返す | `tm`（数値で `ip <= tm < op`）。`dr` は読まない |
+| `"once"` | 頭から1回だけ再生する | `tm` / `dr` は読まない |
+| その他 | 無視する | `cm` 以外は問わない |
+| マーカーなし・空の配列 | 全体 `[ip, op)` をくり返す | — |
+
+`loop` の `tm == ip` は全体のくり返しと同じ。Lottie の `op` は排他なので、`op` のコマは出ない。
+`tm` はfloat32に丸めてヘッダに書き、丸めた `ip` / `op` に対しても `ip <= loop_frame < op` を満たす必要がある。
+
+以下はコード `loop_marker` の変換エラーになる。
+
+- `markers` が配列でない、要素がobjectでない、`cm` が文字列でない（欠落も含む）。
+- `loop` が2つ以上、`once` が2つ以上、または両方がある。
+- `loop` の `tm` が数値でない（真偽値も不可）、欠けている、または範囲外。NaNも範囲外として拒否する。
+
+`"Loop"` / `"loop "` のように大文字小文字や前後の空白だけ違う名前は無視するが、warnings に警告を返す。
+
+`once` はPLAYでだけ有効。`hold_ms` なしなら1回の再生が終わるとIDLEへ戻る。
+`once` と `hold_ms` を組み合わせると、再生後は最後のコマで保持し、`hold_ms` が経った時点でIDLEへ戻る
+（再生途中で `hold_ms` が経ればその時点で戻る）。通常のループも `hold_ms` があればその時点で戻る。
+PLAY以外では `once` を無視する。IDLE / SLEEPは全体をくり返し、WAKEは従来どおり1回の再生でIDLEへ戻る。
+画像・GIF（PIMG）には適用しない。
+
 ## 形式
 
 全形式とも little-endian。先頭 4 バイトの識別子で種類を見分ける。FW は受け取ったときと起動時に全体を検査し、通らないものは使わない。
@@ -112,17 +142,26 @@ v1（旧 FW の画像スロットの形式）との違いはフレームごと�
 ### SPAF v2（Lottie から変換したベクタ）
 
 固定長のレコードとオフセットで並べ、FW は Flash 上のまま（RAM に写さずに）読む。
-ヘッダ末尾はoffset 80のi32 `blur_track`、84のu16 `blur_draws`、86のu16 `blur_node`。
+ぼかしフィールドはoffset 80のi32 `blur_track`、84のu16 `blur_draws`、86のu16 `blur_node`。
 ぼかし無しは `(-1, 0, 0)`。ぼかし有りでは、Slotなしの1次元量Track（全キー0〜1024）、先頭Draw数、レイヤーNodeを指す。
 先頭Draw全体は同じ単色色Trackを参照し、そのNodeはblur_node自身か子孫である。以後のDrawにその子孫は含めない。
-最初の表は88から始まる。未出荷のv2を更新したため版は2のまま、旧80Bヘッダは拒否する。
+最初の表は96から始まる。未出荷のv2を更新したため版は2のまま、旧80B・88Bヘッダは拒否する。
+再生フィールドは以下のとおり。`inspect` とFWは `ip <= loop_frame < op`、flagsが0か1、
+onceなら `loop_frame == ip` を検査する。
+
+| 位置 | 型 | 名前 | 値 |
+|---|---|---|---|
+| 88 | f32 | loop_frame | マーカーなし・onceではip、loopではtmをfloat32に丸めた値 |
+| 92 | u32 | flags | bit0 = once。他のビットは0 |
+
+`convert` と `inspect` はすべてのベクタで `playback: {loop_frame, once}`（onceは真偽値）を返す。
 `inspect` はぼかし有りのとき `blur: {draws, node, sigma_px: [min, max]}` を返し、無しでは `blur` を省略する。
 `sigma_px` はキー時刻の値・不連続な終値と、有効期間内の区間の認証済み上下限を含むため、実際のσの範囲を必ず囲む。
 
 
 | 位置 | 中身 |
 |---|---|
-| ヘッダ 88B | `"SPAF"`、u32 版 = 2、u32 種類 = 1、u32 全長（4 の倍数、≤ 1MiB）、u32 CRC-32（16〜19 を 0 とみなした全体）、f32 fps・ip・op、Node・Draw・Track・Key・Slot・payload の位置と件数（各 u32 2 つ）、i32 blur_track・u16 blur_draws・u16 blur_node |
+| ヘッダ 96B | `"SPAF"`、u32 版 = 2、u32 種類 = 1、u32 全長（4 の倍数、≤ 1MiB）、u32 CRC-32（16〜19 を 0 とみなした全体）、f32 fps・ip・op、Node・Draw・Track・Key・Slot・payload の位置と件数（各 u32 2 つ）、i32 blur_track・u16 blur_draws・u16 blur_node・f32 loop_frame・u32 flags |
 | Node 40B | i32 親（-1 = 根）、i32 Track×5（位置・基準点・拡大・回転・不透明度）、f32 ip・op・開始・伸縮 |
 | Draw 68B | 先頭44B: u32 Node・種類（0 楕円・1 角丸四角・2 パス）・頂点数・閉じているか・塗りか、i32 形の Track×3・色・不透明度・線幅。残り24Bは下表 |
 | Track 16B | u32 次元・Key 数・先頭の Key、i32 Slot（-1 = 無し） |
