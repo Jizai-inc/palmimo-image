@@ -823,7 +823,7 @@ validate の stderr は journal に継承する。
 
 Portal 設定のトップレベルは receivers・processors・exporters・extensions・service
 だけを許可する。部品型（`<型>` または `<型>/<名前>`）は、receivers が
-`otlp`・`host_metrics`、processors が `memory_limiter`・`resource_detection`・`batch`、
+`otlp`・`host_metrics`・`journald`、processors が `memory_limiter`・`resource_detection`・`batch`、
 exporters が `file`・`otlp_http`、extensions が `health_check`・`file_storage` に限る。
 health_check は必須で、endpoint は `127.0.0.1:13133` に固定する。
 `service.telemetry` は `metrics` 以外を拒否する。すべてのキーを再帰的に調べて
@@ -836,7 +836,29 @@ file exporter の `path` は `/var/log/palmimo/telemetry/` の下、
 `file_storage` の `directory` と `compaction.directory` は
 `/var/lib/palmimo/otelcol-state/queue/` の下に限定する。`..` と、正規化後に
 範囲外へ出る symlink は拒否する。file exporter の親ディレクトリは 0750 で作る。
-file storage は Portal が `create_directory: true` を指定し、Collector が作る。
+file storage の保存先も launcher が validate 前に 0750 で作る（`create_directory` がない設定にも対応する）。
+
+platform 13 以上で Portal の「電源」がオンのとき、`journald/power` がカーネルの
+`Undervoltage detected`・`Voltage normalised` に一致する行だけを logs の送り先へ送る。
+`convert_to_semantic_conventions: true` により MESSAGE は文字列の本文となり、
+カーネルの priority は severity に変換される（低電圧の crit は ERROR2（18）、回復の info は INFO（9））。
+受け口は名前・全設定が正本と一致するときだけ許可する。Portal が生成する正本の設定と
+launcher の許可内容は一致させる必要がある。
+読み位置は `file_storage/journald` の
+`/var/lib/palmimo/otelcol-state/queue/journald` に保存する。confirm は設定から外れても
+この読み位置を保持し、電源のオフ→オンで保存済みの該当行をすべて送り直すことを防ぐ。
+初回は保存済み journal の該当行をすべて読み、再起動後は保存した位置から続ける。
+「電源」をオフにしていた間の該当行は、オンに戻したときに当時の時刻でまとめて届く。
+ログは状態の照会ではないため、起動時にすでに続いている低電圧は、記録された行がなければ分からない。
+ユニットの `SupplementaryGroups=systemd-journal` で子プロセスの journalctl も journal を読める。
+confirm は電源の受け口があるとき、Collector と同じユーザーで system.journal を読み取りで開き、
+`status.json` の `journald_readable` に結果を書く（受け口がなければ項目もない）。
+`/etc/machine-id` にある自機の ID のディレクトリだけを対象に、
+`/var/log/journal/<machine-id>/system.journal` を優先し、無ければ `/run/log/journal/<machine-id>/system.journal` を調べる。
+ファイルが読めれば true、読めないか両方とも無ければ false とする。
+`journald_readable` は Collector のユーザーで journal のファイルを開けるかを起動ごとに 1 回調べた結果で、収集の成功を示すものではない。
+`ProtectSystem=strict` は読み取りを許し、`ProtectHome`・`PrivateTmp` は journal の
+`/run/log/journal`・`/var/log/journal` を隠さない。保存先は `StateDirectory` の下なので書き込める。
 
 launcher は validate の前に、Portal・既定のどちらの設定でも全 pipeline の
 `memory_limiter`（名前付きも含む）の直後、無ければ先頭へ専用の
@@ -881,7 +903,8 @@ Portal の設定生成は基盤の範囲外。
 `queue/<送り先 id>/` に置く。ExecStartPost の `otelcol-launch confirm` は
 health を最大 45 秒待ち、正常かつ status の invocation と写しのハッシュが一致する
 Portal 設定のときだけ、設定のどの file storage にも使われていない直下の
-ディレクトリを削除する。compaction の置き場所と、使う場所の祖先も残す。
+ディレクトリを削除する（前述の journald の読み位置は除く）。
+compaction の置き場所と、使う場所の祖先も残す。
 既定の設定・health の時間切れ・確認不能な status では削除しない。
 health の時間切れはログを 1 行出し、status.json は変えない。
 削除の例外はログに出して続け、confirm は常に成功で終了する。
