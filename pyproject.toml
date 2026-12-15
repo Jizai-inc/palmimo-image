@@ -13,7 +13,9 @@ dev = [
     "mypy>=1.8,<2",
     "pillow>=11,<13",
     "pytest>=9.0.3",
+    "pyyaml>=6.0.4",
     "ruff>=0.3,<1",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.pytest.ini_options]
@@ -31,6 +33,7 @@ include = [
     "**/palmimo-display-firmware",
     "**/palmimo-display-assets",
     "**/identity-relocate",
+    "**/otelcol-launch",
 ]
 exclude = [
     ".venv",
@@ -97,6 +100,7 @@ files = [
     "platform/files/usr/local/libexec/palmimo/palmimo-display-firmware",
     "platform/files/usr/local/libexec/palmimo/palmimo-display-assets",
     "platform/files/usr/lib/palmimo/identity-relocate",
+    "platform/files/usr/lib/palmimo/otelcol-launch",
 ]
 exclude = [
     "\\.venv",

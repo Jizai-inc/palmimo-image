@@ -1,0 +1,190 @@
+{
+  "attribute_types": {
+    "device": "string",
+    "direction": "string",
+    "host.name": "string",
+    "hw.id": "string",
+    "hw.name": "string",
+    "hw.parent": "string",
+    "hw.sensor_location": "string",
+    "mode": "string",
+    "mountpoint": "string",
+    "os.type": "string",
+    "protocol": "string",
+    "state": "string",
+    "status": "string",
+    "type": "string"
+  },
+  "metrics": [
+    {
+      "attributes": [
+        "hw.id",
+        "hw.name",
+        "hw.parent",
+        "hw.sensor_location"
+      ],
+      "instrument": "gauge",
+      "name": "hw.temperature",
+      "unit": "Cel"
+    },
+    {
+      "attributes": [],
+      "instrument": "gauge",
+      "name": "system.cpu.load_average.15m",
+      "unit": "{thread}"
+    },
+    {
+      "attributes": [],
+      "instrument": "gauge",
+      "name": "system.cpu.load_average.1m",
+      "unit": "{thread}"
+    },
+    {
+      "attributes": [],
+      "instrument": "gauge",
+      "name": "system.cpu.load_average.5m",
+      "unit": "{thread}"
+    },
+    {
+      "attributes": [],
+      "instrument": "updowncounter",
+      "name": "system.cpu.logical.count",
+      "unit": "{cpu}"
+    },
+    {
+      "attributes": [
+        "state"
+      ],
+      "instrument": "counter",
+      "name": "system.cpu.time",
+      "unit": "s"
+    },
+    {
+      "attributes": [
+        "device",
+        "mode",
+        "mountpoint",
+        "state",
+        "type"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.filesystem.inodes.usage",
+      "unit": "{inodes}"
+    },
+    {
+      "attributes": [
+        "device",
+        "mode",
+        "mountpoint",
+        "state",
+        "type"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.filesystem.usage",
+      "unit": "By"
+    },
+    {
+      "attributes": [
+        "state"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.memory.usage",
+      "unit": "By"
+    },
+    {
+      "attributes": [
+        "protocol",
+        "state"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.network.connections",
+      "unit": "{connections}"
+    },
+    {
+      "attributes": [
+        "device",
+        "direction"
+      ],
+      "instrument": "counter",
+      "name": "system.network.dropped",
+      "unit": "{packets}"
+    },
+    {
+      "attributes": [
+        "device",
+        "direction"
+      ],
+      "instrument": "counter",
+      "name": "system.network.errors",
+      "unit": "{errors}"
+    },
+    {
+      "attributes": [
+        "device",
+        "direction"
+      ],
+      "instrument": "counter",
+      "name": "system.network.io",
+      "unit": "By"
+    },
+    {
+      "attributes": [
+        "device",
+        "direction"
+      ],
+      "instrument": "counter",
+      "name": "system.network.packets",
+      "unit": "{packets}"
+    },
+    {
+      "attributes": [
+        "type"
+      ],
+      "instrument": "counter",
+      "name": "system.paging.faults",
+      "unit": "{faults}"
+    },
+    {
+      "attributes": [
+        "direction",
+        "type"
+      ],
+      "instrument": "counter",
+      "name": "system.paging.operations",
+      "unit": "{operations}"
+    },
+    {
+      "attributes": [
+        "device",
+        "state"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.paging.usage",
+      "unit": "By"
+    },
+    {
+      "attributes": [
+        "status"
+      ],
+      "instrument": "updowncounter",
+      "name": "system.processes.count",
+      "unit": "{processes}"
+    },
+    {
+      "attributes": [],
+      "instrument": "counter",
+      "name": "system.processes.created",
+      "unit": "{processes}"
+    },
+    {
+      "attributes": [],
+      "instrument": "gauge",
+      "name": "system.uptime",
+      "unit": "s"
+    }
+  ],
+  "resource_attributes": [
+    "host.name",
+    "os.type"
+  ]
+}
