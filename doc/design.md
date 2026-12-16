@@ -780,3 +780,139 @@ chroot でインタプリタが未導入なら Python 更新を省略する。
 `apt-get update` を共有する。未構成のパッケージは configure も対象とし、
 事後検査で構成完了かつ最低版以上でなければ install を失敗させる。
 verify はパッケージの版のずれを起動を止める差分として扱わない。
+
+### OpenTelemetry Collector（platform 11）
+
+`otelcol-k8s` は、GPL のモジュールを含まない上流公式ディストリビューションとして
+選んでいる。`otelcol-contrib` 0.166.0 は GPL-2.0-only のコードを含むモジュールが
+あるため採用しない。k8s には systemd receiver が無いが、既定設定では使っていない。
+必要な OTLP 受信・file 出力・health check・processor は含まれている。
+
+基盤バンドルは `otelcol-k8s` 0.166.0 と `palmimo-otelcol.service` を配り、
+新規イメージと既存機の更新の両方で enable する。稼働中の systemd では
+`daemon-reload` 後に `restart --no-block` で反映する。
+専用の system user と主グループは `palmimo-otelcol`。Portal の `user` は
+このグループに所属し、polkit でこの unit の start・stop・restart・reset-failed
+だけを実行できる。
+
+受け口は OTLP/HTTP（JSON を含む）の `127.0.0.1:4318`、health check は
+`127.0.0.1:13133`。既定ではアプリが送った traces・logs・metrics だけを
+`/var/log/palmimo/telemetry/{traces,logs,metrics}.jsonl` に保存する。ホストのメトリクス（CPU・メモリ等）は
+収集しない（host.name 等の識別は付ける）。外部へは送らない。各出力は 32 MB・バックアップ 8 個・14 日で回し、
+合計の目安は約 0.9 GB。CPUQuota は 25%、Nice は 10、MemoryHigh は 256 MiB、
+MemoryMax は 320 MiB。memory_limiter は各パイプラインの先頭で 96 MiB、
+spike 24 MiB、1 秒間隔とし、resource_detection と 5 秒の batch が続く。
+MemoryHigh / MemoryMax には memory cgroup が必要なため、基盤の install は
+`/boot/firmware/cmdline.txt` があれば `cgroup_enable=memory` を末尾に追加する。
+既存の引数と末尾の空白・空行を保持し、反映は次の再起動からとなる。
+空のファイル、複数の有内容行、書き込めないファイルは警告して install を続ける。
+verify は同じ判定で修正可能なファイルの引数だけを確認し、稼働中の `/proc/cmdline` は確認しない。
+新規イメージは、install 後に引数の存在を別途確認し、不足していればビルドを止める。
+
+Python 3（標準ライブラリだけ）の launcher は、Portal が生成する
+`/var/lib/palmimo/otelcol/config.yaml` を JSON として読み、場所の規則と
+Collector の validate を通るときだけ採用する。無ければ `missing`、読めなければ
+`unreadable`、JSON・場所・validate が不正なら `invalid` として、基盤所有の
+`/usr/lib/palmimo/otelcol/config.yaml` を使う。
+既定の設定も JSON（YAML としても有効）とし、ファイル名と Collector への渡し方は
+共通にする。既定の batch の `send_batch_max_size: 1024` は、file exporter が
+ファイルサイズ上限を超える 1 回の書き込みを拒否するために設けている。
+validate が 30 秒で時間切れになれば `validate_timeout` として、既定の設定で
+status.json を書いて起動する。選択した `source` と `reason` は stderr に 1 行出し、
+validate の stderr は journal に継承する。
+
+Portal 設定のトップレベルは receivers・processors・exporters・extensions・service
+だけを許可する。部品型（`<型>` または `<型>/<名前>`）は、receivers が
+`otlp`・`host_metrics`・`journald`、processors が `memory_limiter`・`resource_detection`・`batch`、
+exporters が `file`・`otlp_http`、extensions が `health_check`・`file_storage` に限る。
+health_check は必須で、endpoint は `127.0.0.1:13133` に固定する。
+`service.telemetry` は `metrics` 以外を拒否する。すべてのキーを再帰的に調べて
+`::` を拒否し、すべての文字列値でエスケープされていない `${` を拒否する。
+`$${env:HOME}` のように `$$` でエスケープした文字列は許可する。
+Collector によるキーや値の展開で場所の検査や写しのハッシュを迂回させないため、
+これらは validate より先に検査する。
+
+file exporter の `path` は `/var/log/palmimo/telemetry/` の下、
+`file_storage` の `directory` と `compaction.directory` は
+`/var/lib/palmimo/otelcol-state/queue/` の下に限定する。`..` と、正規化後に
+範囲外へ出る symlink は拒否する。file exporter の親ディレクトリは 0750 で作る。
+file storage の保存先も launcher が validate 前に 0750 で作る（`create_directory` がない設定にも対応する）。
+
+platform 13 以上で Portal の「電源」がオンのとき、`journald/power` がカーネルの
+`Undervoltage detected`・`Voltage normalised` に一致する行だけを logs の送り先へ送る。
+`convert_to_semantic_conventions: true` により MESSAGE は文字列の本文となり、
+カーネルの priority は severity に変換される（低電圧の crit は ERROR2（18）、回復の info は INFO（9））。
+受け口は名前・全設定が正本と一致するときだけ許可する。Portal が生成する正本の設定と
+launcher の許可内容は一致させる必要がある。
+読み位置は `file_storage/journald` の
+`/var/lib/palmimo/otelcol-state/queue/journald` に保存する。confirm は設定から外れても
+この読み位置を保持し、電源のオフ→オンで保存済みの該当行をすべて送り直すことを防ぐ。
+初回は保存済み journal の該当行をすべて読み、再起動後は保存した位置から続ける。
+「電源」をオフにしていた間の該当行は、オンに戻したときに当時の時刻でまとめて届く。
+ログは状態の照会ではないため、起動時にすでに続いている低電圧は、記録された行がなければ分からない。
+ユニットの `SupplementaryGroups=systemd-journal` で子プロセスの journalctl も journal を読める。
+confirm は電源の受け口があるとき、Collector と同じユーザーで system.journal を読み取りで開き、
+`status.json` の `journald_readable` に結果を書く（受け口がなければ項目もない）。
+`/etc/machine-id` にある自機の ID のディレクトリだけを対象に、
+`/var/log/journal/<machine-id>/system.journal` を優先し、無ければ `/run/log/journal/<machine-id>/system.journal` を調べる。
+ファイルが読めれば true、読めないか両方とも無ければ false とする。
+`journald_readable` は Collector のユーザーで journal のファイルを開けるかを起動ごとに 1 回調べた結果で、収集の成功を示すものではない。
+`ProtectSystem=strict` は読み取りを許し、`ProtectHome`・`PrivateTmp` は journal の
+`/run/log/journal`・`/var/log/journal` を隠さない。保存先は `StateDirectory` の下なので書き込める。
+
+launcher は validate の前に、Portal・既定のどちらの設定でも全 pipeline の
+`memory_limiter`（名前付きも含む）の直後、無ければ先頭へ専用の
+`resource/palmimo_versions` を追加する。
+`palmimo.portal.version` は launcher が直接読む任意のファイル
+`/var/lib/palmimo/otelcol/versions.env` の `PALMIMO_PORTAL_VERSION`、
+`palmimo.platform.version` は `/var/lib/palmimo/platform/installed.json` の整数 `version`、
+`palmimo.platform.bundle_sha256` は同ファイルの `bundle_sha256` の先頭 12 文字を使い、
+3 属性とも文字列のリテラルで upsert する。Portal の版は `[0-9A-Za-z.+-]{1,64}`、
+sha は 16 進 64 文字に限る。値が欠損・不正な属性は、理由を属性ごとに stderr に
+1 行出し、アプリ由来の同名属性によるなりすましを防ぐため `action: delete` を入れる。
+`versions.env` は `PALMIMO_PORTAL_VERSION=<値>` の有効な行が一つある場合だけ
+版を採用し、それ以外の行は診断を出して無視する。有効な版の行が複数あれば採用しない。
+unit の EnvironmentFile にはせず、プロセスの環境変数へは一切取り込まない。
+Portal の同名 processor は既存の部品型制限で拒否する。
+既定・Portal のどちらも JSON として読み、同じ関数で processor を追加する。
+metrics の pipeline にだけ、その直後へ `attributes/palmimo_board` を追加し、
+`hw.temperature` と `hw.temperature.limit` に `hw.type=board` を insert する。
+既存の `hw.type`（`servo` など）は変更せず、traces・logs には追加しない。
+この processor も Portal の既存の部品型制限で拒否する。
+`install.sh record` は `installed.json` を replace する前に 0644 にし、Collector の
+専用ユーザーから読めるようにする。記録を書いたあと、`--root /` かつ systemd 稼働時だけ
+`systemctl try-restart --no-block palmimo-otelcol.service` を呼び、更新後の版を読み直させる。
+再起動要求の失敗はログに残して続け、基盤の更新を失敗にしない。
+
+属性付きの設定が validate に失敗したら、同じ設定を両方の属性用 processor なしで再検査する。
+Portal の設定自体が有効なら既定へ落とさず、既定の設定でも同じ再検査を行う。
+検査全体で 30 秒の期限を共有し、属性追加を使えなかった場合も、起動に使う設定の
+status.json を残す。processor を外したことと検査失敗の理由は stderr に出す。
+
+属性追加後の設定の写し `/run/palmimo-otelcol/config.yaml`（0640）を validate と
+起動に使い、`status.json`（0644）を atomic に書く。status は `source`
+（`portal` / `default`）、`reason`（Portal なら null）、追加前のファイルの `sha256`、
+写しの `effective_sha256`（confirm での整合性確認に使う）、
+環境変数 `INVOCATION_ID` の `invocation_id`（無ければ null）を持つ。
+launcher 内部で例外が出れば stderr に 1 行出し、既定の設定を直接 exec する。
+RuntimeDirectory は `palmimo-otelcol`、0755。Portal 用ディレクトリは
+`user:palmimo-otelcol`、2750 で用意し、設定ファイル自体は所有一覧に入れない。
+Portal の設定生成は基盤の範囲外。
+
+送信待ちは StateDirectory `palmimo/otelcol-state`（0750。Portal が書く前の設定を `user` で validate するとき、送信待ちの場所を stat できる必要がある）の
+`queue/<送り先 id>/` に置く。ExecStartPost の `otelcol-launch confirm` は
+health を最大 45 秒待ち、正常かつ status の invocation と写しのハッシュが一致する
+Portal 設定のときだけ、設定のどの file storage にも使われていない直下の
+ディレクトリを削除する（前述の journald の読み位置は除く）。
+compaction の置き場所と、使う場所の祖先も残す。
+既定の設定・health の時間切れ・確認不能な status では削除しない。
+health の時間切れはログを 1 行出し、status.json は変えない。
+削除の例外はログに出して続け、confirm は常に成功で終了する。
+TimeoutStartSec は掃除の時間も見込んで 90 秒とする。
+ローカル記録 `/var/log/palmimo/telemetry/` は、外した送り先の分も含めて一切消さない。
+ログは systemd の LogsDirectory で作る。ディレクトリ 0750 と
+palmimo-otelcol グループで、user が読める。
+
+本体の LICENSE と上流 SBOM を root 側の `/usr/share/doc/palmimo-otelcol/` と
+boot 側の `licenses/otelcol/` に同梱する。版上げと SBOM の照合手順は
+[README](../README.md#upgrading-collector) にある。

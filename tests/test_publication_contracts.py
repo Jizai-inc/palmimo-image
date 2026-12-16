@@ -32,7 +32,11 @@ EXTERNAL_TARGET = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)")
 # Third-party license texts copied verbatim: a copyright line naming its
 # author's address is part of the notice the license requires us to keep.
 PERSONAL_ADDRESS = r"(?i:@gmail\.com)"
-VERBATIM_LICENSE_ROOT = "oss-static-licenses/"
+VERBATIM_LICENSE_PATHS = (
+    "oss-static-licenses/",
+    "platform/files/usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt",
+    "files/boot/firmware/licenses/otelcol/THIRD_PARTY_NOTICES.txt",
+)
 
 # Content that must never appear in this repository's published history.
 BANNED_CONTENT = [
@@ -136,7 +140,7 @@ def test_repository_carries_no_banned_content() -> None:
         # bytes only ever pulls ASCII runs together, never apart.
         text = data.decode("utf-8", errors="ignore")
         for pattern in _banned_hits(text):
-            if pattern == PERSONAL_ADDRESS and rel.startswith(VERBATIM_LICENSE_ROOT):
+            if pattern == PERSONAL_ADDRESS and rel.startswith(VERBATIM_LICENSE_PATHS):
                 continue
             offenders.append(f"{rel} matched /{pattern}/")
 

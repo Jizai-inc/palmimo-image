@@ -6,8 +6,8 @@ mtime, so two builds from the same tree byte-for-byte match -- CI's build
 and a local rebuild of the same commit produce the same sha256, which is
 what test_build_platform_bundle_is_deterministic pins.
 
-install.sh loads manifest_tool.py, verify_platform.py, and the lib/ comitup
-patches from its own directory at runtime (see platform/install.sh), so the
+install.sh loads manifest_tool.py, verify_platform.py, kernel_cmdline.py, and
+the lib/ comitup patches from its own directory at runtime (see platform/install.sh), so the
 bundle carries them, not just manifest.json + install.sh + files/.
 """
 
@@ -35,6 +35,7 @@ def bundle_files(platform_dir: Path = PLATFORM_DIR) -> list[Path]:
         platform_dir / "install.sh",
         platform_dir / "manifest_tool.py",
         platform_dir / "verify_platform.py",
+        platform_dir / "kernel_cmdline.py",
         *(platform_dir / "files").rglob("*"),
         *(platform_dir / "lib").rglob("*.py"),
     ]
