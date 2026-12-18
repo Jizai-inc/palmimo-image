@@ -1252,17 +1252,18 @@ def test_app_launch_execs_uv_run_with_the_portal_selected_python(
     assert logged == [f"run --frozen --no-sync --project {project_dir} {expected_python_args}-- myapp --foo"]
 
 
-@pytest.mark.parametrize("case", ["missing", "symlink", "file", "unwritable", "writable"])
+@pytest.mark.parametrize("case", ["missing", "symlink", "file", "unwritable", "unsearchable", "writable"])
 def test_app_launch_exports_only_usable_data_dir(tmp_path: Path, case: str) -> None:
     data_dir = tmp_path / "data"
     if case == "symlink":
         data_dir.symlink_to(tmp_path, target_is_directory=True)
     elif case == "file":
         data_dir.touch()
-    elif case in {"unwritable", "writable"}:
-        data_dir.mkdir(mode=0o555 if case == "unwritable" else 0o755)
-        if case == "unwritable" and os.access(data_dir, os.W_OK):
-            pytest.skip("the current user can write to a read-only directory")
+    elif case in {"unwritable", "unsearchable", "writable"}:
+        data_dir.mkdir()
+        data_dir.chmod({"unwritable": 0o555, "unsearchable": 0o200, "writable": 0o755}[case])
+        if case != "writable" and os.access(data_dir, os.W_OK | os.X_OK):
+            pytest.skip("the current user bypasses directory permissions")
 
     uv = tmp_path / "uv"
     uv.write_text('#!/bin/sh\nprintf "%s" "${PALMIMO_DATA_DIR-unset}"\n')
