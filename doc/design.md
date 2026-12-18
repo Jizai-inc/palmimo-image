@@ -740,6 +740,22 @@ platform 更新の直後にも用意する。SDK はロックファイルを `06
 `user`、アプリと同期は `palmimo-apps` として読むので影響しない。公開物だけの
 `uv-python` と `platform` は閉じない。
 
+`/var/lib/palmimo/app-data/<id>` はアプリの更新をまたいで残るアプリごとの書き込み先で、
+アプリ unit は自分の分だけを `BindPaths=-` で見て、`PALMIMO_DATA_DIR` で受け取る。
+`<id>` は Portal が起動のたびに `user:palmimo-apps` `2770` にそろえて作る。bind 元が
+無いとき（古い Portal と組み合わさったとき）は、`app-launch` が `PALMIMO_DATA_DIR` を
+外してから起動する。ルート `app-data` は `2750`（`<id>` を作るのは Portal だけ）。
+
+アプリのデータを消すときは、Portal が `<id>` を `/var/lib/palmimo/app-data-trash/<token>`
+へ rename してから消す。`app-data-trash`（`user:user` `0700`）は `app-data` の外に置く
+（setgid の親の下に作ると `install.sh` の chmod では setgid が残り、verify と食い違う）。
+Portal が自分の uid で消せないもの（アプリが 0000 にしたディレクトリなど）は、Portal が
+`palmimo-app-data-purge@<token>.service`（root の oneshot。`app-data-trash` だけを bind し、
+capability は `CAP_DAC_OVERRIDE` と `CAP_FOWNER` だけ）を start して消す。uid
+`palmimo-app` で消さないのは、`ProtectProc=invisible` が同じ uid を隠さず、動作中の
+別のアプリから消去中のデータが `/proc` 越しに見えるため。`apps/.trash` を通さないのは、
+そこが同期 unit（信頼しないビルドを動かす）から見えるため。
+
 既存機体には Portal の platform 更新で届く。SDK の更新と合わせ、共有ロックを
 使うプロセスをすべて再起動してから共有ユーザーの利用を開始する。
 
