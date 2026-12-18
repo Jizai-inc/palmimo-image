@@ -72,6 +72,8 @@ jobs:
           PYTHON
       - run: uv sync --dev --python ${{ matrix.python-version }}
       - run: uv run --python ${{ matrix.python-version }} pytest
+      - name: Test removal of app data with restricted permissions
+        run: sudo -n .venv/bin/python -B -m pytest -p no:cacheprovider tests/test_platform_bundle.py::test_app_data_purge_removes_locked_tree
 
   # Guards the Portal's own update mechanism: it decides whether a device
   # needs an update purely by comparing manifest.json's integer `version`,
@@ -207,6 +209,8 @@ jobs:
           platform/install.sh install --root "$target"
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/apps")" = 1234:1235 ]
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/uv-cache")" = 1234:1235 ]
+          [ "$(stat -c '%u:%g:%a' "$target/var/lib/palmimo/app-data")" = 1234:1235:2750 ]
+          [ "$(stat -c '%u:%g:%a' "$target/var/lib/palmimo/app-data-trash")" = 1234:1234:700 ]
           [ "$(stat -c '%u:%g' "$target/var/lib/palmimo/platform/current")" = 1234:1234 ]
 
   otelcol_config:

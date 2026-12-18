@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "requires_portal": "0.2.0",
   "restart_portal": true,
   "summary": "App execution platform with protected device identity relocation, app sandboxes, shared resources, display firmware, and OpenTelemetry Collector.",
@@ -13,6 +13,12 @@
       },
       {
         "path": "etc/systemd/system/palmimo-app-sync@.service",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "etc/systemd/system/palmimo-app-data-purge@.service",
         "owner": "root",
         "group": "root",
         "mode": "0644"
@@ -49,6 +55,12 @@
       },
       {
         "path": "etc/polkit-1/rules.d/63-palmimo-portal-wifi-qr.rules",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "etc/polkit-1/rules.d/65-palmimo-app-data-purge.rules",
         "owner": "root",
         "group": "root",
         "mode": "0644"
@@ -196,6 +208,18 @@
         "mode": "2770"
       },
       {
+        "path": "var/lib/palmimo/app-data",
+        "owner": "user",
+        "group": "palmimo-apps",
+        "mode": "2750"
+      },
+      {
+        "path": "var/lib/palmimo/app-data-trash",
+        "owner": "user",
+        "group": "user",
+        "mode": "0700"
+      },
+      {
         "path": "var/lib/palmimo/uv-cache",
         "owner": "user",
         "group": "palmimo-apps",
@@ -317,6 +341,7 @@
     "units": [
       "palmimo-app@.service",
       "palmimo-app-sync@.service",
+      "palmimo-app-data-purge@.service",
       "palmimo-portal.service.d/10-platform.conf",
       "palmimo-display-firmware.service",
       "palmimo-wifi-qr.service",
