@@ -38,6 +38,8 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 TemporaryFileSystem=/var/lib/palmimo:ro
 BindPaths=/var/lib/palmimo/apps/%i
+Environment=PALMIMO_DATA_DIR=/var/lib/palmimo/app-data/%i
+BindPaths=-/var/lib/palmimo/app-data/%i
 BindReadOnlyPaths=/var/lib/palmimo/uv-python
 TemporaryFileSystem=/run/palmimo:ro
 BindReadOnlyPaths=/run/palmimo/apps/%i

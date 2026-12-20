@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -47,6 +48,17 @@ def main() -> int:
 
     if cwd:
         os.chdir(cwd)
+
+    data_dir = os.environ.get("PALMIMO_DATA_DIR")
+    if data_dir is not None:
+        try:
+            if not data_dir or not stat.S_ISDIR(Path(data_dir).lstat().st_mode):
+                raise ValueError("expected a directory without a symlink")
+            if not os.access(data_dir, os.W_OK | os.X_OK):
+                raise PermissionError("directory is not writable and searchable")
+        except (OSError, ValueError) as exc:
+            del os.environ["PALMIMO_DATA_DIR"]
+            print(f"app-launch: ignoring PALMIMO_DATA_DIR={data_dir!r}: {exc}", file=sys.stderr)
 
     os.execvp("uv", ["uv", "run", "--frozen", "--no-sync", "--project", project, "--python", python, "--", *argv])
     return 1  # unreachable: execvp only returns on failure, which raises
