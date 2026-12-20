@@ -419,7 +419,9 @@ install_bundle_cache() {
     mv "$dest" "${dest}.old"
   fi
   mv "$tmp" "$dest"
-  rm -rf "${dest}.old" "$platform_dir"/staging.stale-*
+  rm -rf "${dest}.old"
+  # Portal renames a staging it cannot remove to staging.stale-<token> beside it.
+  rm -rf "$platform_dir"/staging.stale-* || log "could not remove old stagings in $platform_dir"
 }
 
 remove_retired_paths() {
