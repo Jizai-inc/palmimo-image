@@ -725,6 +725,54 @@ def test_add_user_to_group_is_idempotent_when_membership_already_exists(tmp_path
 # ---------------------------------------------------------------------------
 
 
+def test_verify_staged_bundle_leaves_no_bytecode_and_ignores_caches(installed_root: tuple[Path, Path, Path]) -> None:
+    root, fake_accounts, _uv_source = installed_root
+    platform_dir = root / "var/lib/palmimo/platform"
+    current = platform_dir / "current"
+    staging = platform_dir / "staging/staging"
+    shutil.copytree(current, staging)
+    python_path = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin"}
+    baseline = _run_install(
+        root, fake_accounts, None, command="verify", installer=current / "install.sh", extra_env=python_path
+    )
+    assert baseline.returncode in (0, 1), baseline.stdout + baseline.stderr
+    for bundle in (current, platform_dir / "staging.stale-test/staging"):
+        cache = bundle / "__pycache__"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "kernel_cmdline.cpython-312.pyc").write_bytes(b"stale")
+
+    result = _run_install(
+        root, fake_accounts, None, command="verify", installer=staging / "install.sh", extra_env=python_path
+    )
+
+    assert not (staging / "__pycache__").exists()
+    assert (result.returncode, result.stdout) == (baseline.returncode, baseline.stdout)
+
+
+@pytest.mark.parametrize("has_leftovers", [True, False], ids=["with-leftovers", "without-leftovers"])
+def test_install_cleans_platform_bundle_leftovers(installed_root: tuple[Path, Path, Path], has_leftovers: bool) -> None:
+    root, fake_accounts, uv_source = installed_root
+    platform_dir = root / "var/lib/palmimo/platform"
+    current = platform_dir / "current"
+    staging = platform_dir / "staging/staging"
+    staging.mkdir(parents=True)
+    staged_file = staging / "manifest.json"
+    staged_file.touch()
+    if has_leftovers:
+        for bundle in (current, platform_dir / "staging.stale-first/staging", platform_dir / "staging.stale-second"):
+            cache = bundle / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "kernel_cmdline.cpython-312.pyc").write_bytes(b"stale")
+
+    result = _run_install(root, fake_accounts, uv_source)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list(platform_dir.glob("staging.stale-*"))
+    assert not (current / "__pycache__").exists()
+    assert (current / "install.sh").is_file()
+    assert staged_file.is_file()
+
+
 def test_install_leaves_a_verifiable_bundle_cache(installed_root: tuple[Path, Path, Path]) -> None:
     root, fake_accounts, _uv_source = installed_root
     cached_install_sh = root / "var" / "lib" / "palmimo" / "platform" / "current" / "install.sh"
