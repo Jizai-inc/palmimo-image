@@ -22,9 +22,11 @@ import sys
 import tarfile
 import time
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -39,10 +41,15 @@ BUILD_BUNDLE_SCRIPT = REPO_ROOT / "tools" / "build_platform_bundle.py"
 
 APP_UNIT = PLATFORM_DIR / "files" / "etc" / "systemd" / "system" / "palmimo-app@.service"
 APP_SYNC_UNIT = PLATFORM_DIR / "files" / "etc" / "systemd" / "system" / "palmimo-app-sync@.service"
+APP_DATA_PURGE_UNIT = APP_UNIT.with_name("palmimo-app-data-purge@.service")
+APP_PURGE_UNIT = APP_UNIT.with_name("palmimo-app-purge@.service")
 POLKIT_RULES = PLATFORM_DIR / "files" / "etc" / "polkit-1" / "rules.d" / "60-palmimo-app-platform.rules"
+POLKIT_APP_DATA_PURGE_RULES = POLKIT_RULES.with_name("65-palmimo-app-data-purge.rules")
+POLKIT_APP_PURGE_RULES = POLKIT_RULES.with_name("66-palmimo-app-purge.rules")
 POLKIT_COMITUP_RULES = PLATFORM_DIR / "files" / "etc" / "polkit-1" / "rules.d" / "62-palmimo-portal-comitup.rules"
 APP_SYNC_HELPER = PLATFORM_DIR / "files" / "usr" / "lib" / "palmimo" / "app-sync"
 APP_LAUNCH_HELPER = PLATFORM_DIR / "files" / "usr" / "lib" / "palmimo" / "app-launch"
+APP_DATA_PURGE_HELPER = APP_LAUNCH_HELPER.with_name("app-data-purge")
 PREVIOUS_RELEASE_FILTER = REPO_ROOT / ".github" / "scripts" / "previous-platform-release.jq"
 
 # Paths that would identify the platform's internals leaking into a script
@@ -475,6 +482,21 @@ def test_verify_passes_after_install(installed_root: tuple[Path, Path, Path]) ->
     assert result.stdout == ""
 
 
+def test_app_data_storage_ownership_and_modes() -> None:
+    directories = {entry["path"]: entry for entry in json.loads(MANIFEST_PATH.read_text())["owns"]["state_directories"]}
+    for name, group, mode in [("app-data", "palmimo-apps", "2750"), ("app-data-trash", "user", "0700")]:
+        entry = directories[f"var/lib/palmimo/{name}"]
+        assert (entry["owner"], entry["group"], entry["mode"]) == ("user", group, mode)
+
+
+def test_pigen_portal_tag_meets_platform_requirement() -> None:
+    config = (REPO_ROOT / "pigen" / "config").read_text(encoding="utf-8")
+    tag = re.search(r'^export PALMIMO_PORTAL_TAG="\$\{PALMIMO_PORTAL_TAG:-([^}]+)\}"$', config, re.MULTILINE)
+    assert tag
+    required = json.loads(MANIFEST_PATH.read_text())["requires_portal"]
+    assert Version(tag[1]) >= Version(required)
+
+
 def test_verify_reports_a_diff_when_an_owned_file_is_modified(installed_root: tuple[Path, Path, Path]) -> None:
     root, fake_accounts, _uv_source = installed_root
     tampered = root / "etc" / "tmpfiles.d" / "palmimo.conf"
@@ -706,6 +728,54 @@ def test_add_user_to_group_is_idempotent_when_membership_already_exists(tmp_path
 # ---------------------------------------------------------------------------
 
 
+def test_verify_staged_bundle_leaves_no_bytecode_and_ignores_caches(installed_root: tuple[Path, Path, Path]) -> None:
+    root, fake_accounts, _uv_source = installed_root
+    platform_dir = root / "var/lib/palmimo/platform"
+    current = platform_dir / "current"
+    staging = platform_dir / "staging/staging"
+    shutil.copytree(current, staging)
+    python_path = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin"}
+    baseline = _run_install(
+        root, fake_accounts, None, command="verify", installer=current / "install.sh", extra_env=python_path
+    )
+    assert baseline.returncode in (0, 1), baseline.stdout + baseline.stderr
+    for bundle in (current, platform_dir / "staging.stale-test/staging"):
+        cache = bundle / "__pycache__"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "kernel_cmdline.cpython-312.pyc").write_bytes(b"stale")
+
+    result = _run_install(
+        root, fake_accounts, None, command="verify", installer=staging / "install.sh", extra_env=python_path
+    )
+
+    assert not (staging / "__pycache__").exists()
+    assert (result.returncode, result.stdout) == (baseline.returncode, baseline.stdout)
+
+
+@pytest.mark.parametrize("has_leftovers", [True, False], ids=["with-leftovers", "without-leftovers"])
+def test_install_cleans_platform_bundle_leftovers(installed_root: tuple[Path, Path, Path], has_leftovers: bool) -> None:
+    root, fake_accounts, uv_source = installed_root
+    platform_dir = root / "var/lib/palmimo/platform"
+    current = platform_dir / "current"
+    staging = platform_dir / "staging/staging"
+    staging.mkdir(parents=True)
+    staged_file = staging / "manifest.json"
+    staged_file.touch()
+    if has_leftovers:
+        for bundle in (current, platform_dir / "staging.stale-first/staging", platform_dir / "staging.stale-second"):
+            cache = bundle / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "kernel_cmdline.cpython-312.pyc").write_bytes(b"stale")
+
+    result = _run_install(root, fake_accounts, uv_source)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list(platform_dir.glob("staging.stale-*"))
+    assert not (current / "__pycache__").exists()
+    assert (current / "install.sh").is_file()
+    assert staged_file.is_file()
+
+
 def test_install_leaves_a_verifiable_bundle_cache(installed_root: tuple[Path, Path, Path]) -> None:
     root, fake_accounts, _uv_source = installed_root
     cached_install_sh = root / "var" / "lib" / "palmimo" / "platform" / "current" / "install.sh"
@@ -805,6 +875,59 @@ def test_app_sync_unit_uses_a_staging_cache_and_never_downloads_python() -> None
     # The Portal-installed interpreters in UV_PYTHON_INSTALL_DIR are managed ones.
     assert "UV_PYTHON_PREFERENCE=only-system" not in env_blob
     assert "/var/lib/palmimo/uv-cache" not in app_sync.get("BindPaths", [])
+
+
+def test_app_sync_unit_hides_apps_trash() -> None:
+    app_sync = _parse_service_section(APP_SYNC_UNIT)
+    assert app_sync["TemporaryFileSystem"] == ["/var/lib/palmimo:ro"]
+    assert app_sync["BindPaths"] == ["/var/lib/palmimo/apps/.staging/%i"]
+    assert app_sync["BindReadOnlyPaths"] == ["/var/lib/palmimo/uv-python"]
+
+
+def test_app_data_is_bound_only_to_its_own_app_unit() -> None:
+    app = _parse_service_section(APP_UNIT)
+    assert "/var/lib/palmimo:ro" in app["TemporaryFileSystem"]
+    assert "PALMIMO_DATA_DIR=/var/lib/palmimo/app-data/%i" in app["Environment"]
+    assert "-/var/lib/palmimo/app-data/%i" in app["BindPaths"]
+    assert all("app-data-trash" not in value for values in app.values() for value in values)
+    sync = _parse_service_section(APP_SYNC_UNIT)
+    assert all("app-data" not in value for values in sync.values() for value in values)
+
+
+@pytest.mark.parametrize(
+    ("unit", "trash", "args"),
+    [
+        (APP_DATA_PURGE_UNIT, "app-data-trash", "%i"),
+        (APP_PURGE_UNIT, "apps/.trash", "--trash apps %i"),
+    ],
+    ids=["app-data", "apps"],
+)
+def test_app_data_purge_unit_sandbox(unit: Path, trash: str, args: str) -> None:
+    expected = {
+        "Type": "oneshot",
+        "User": "root",
+        "ExecStart": f"/usr/bin/python3 -I /usr/lib/palmimo/app-data-purge {args}",
+        "TemporaryFileSystem": "/var/lib/palmimo:ro",
+        "BindPaths": f"/var/lib/palmimo/{trash}",
+        "ProtectSystem": "strict",
+        "ProtectHome": "yes",
+        "PrivateTmp": "yes",
+        "PrivateDevices": "yes",
+        "PrivateNetwork": "yes",
+        "ProtectKernelTunables": "yes",
+        "ProtectControlGroups": "yes",
+        "RestrictSUIDSGID": "yes",
+        "RestrictAddressFamilies": "none",
+        "SystemCallFilter": "@system-service",
+        "NoNewPrivileges": "yes",
+        "CapabilityBoundingSet": "CAP_DAC_OVERRIDE CAP_FOWNER",
+        "LimitNOFILE": "524288",
+        "TimeoutStartSec": "300",
+        "CollectMode": "inactive-or-failed",
+    }
+    actual = _parse_service_section(unit)
+    assert not actual.get("BindReadOnlyPaths")
+    assert {key: actual.get(key) for key in expected} == {key: [value] for key, value in expected.items()}
 
 
 def test_app_unit_never_downloads_python() -> None:
@@ -1078,52 +1201,24 @@ def test_app_sync_helper_suggests_requires_python_when_the_system_interpreter_is
     assert "add project.requires-python to pyproject.toml" in result.stderr
 
 
-def test_app_sync_helper_refuses_to_purge_a_path_outside_the_allowed_roots(tmp_path: Path) -> None:
+@pytest.mark.parametrize("destination", [".trash", ".staging", "outside"])
+def test_app_sync_helper_rejects_legacy_purge_requests(tmp_path: Path, destination: str) -> None:
     staging_dir = tmp_path / "apps" / ".staging"
-    (staging_dir / "myapp").mkdir(parents=True)
-    outside_target = tmp_path / "outside" / "secret"
-    (outside_target / "sub").mkdir(parents=True)
-    (outside_target / "sub" / "file").write_text("keep me", encoding="utf-8")
-    (staging_dir / "myapp" / "sync.json").write_text(json.dumps({"purge": str(outside_target)}), encoding="utf-8")
+    job = staging_dir / "myapp"
+    job.mkdir(parents=True)
+    target = tmp_path / "apps" / destination / "old-app"
+    target.mkdir(parents=True)
+    payload = target / "keep"
+    payload.touch()
+    (job / "sync.json").write_text(json.dumps({"purge": str(target)}), encoding="utf-8")
 
     result = subprocess.run(
         [sys.executable, str(APP_SYNC_HELPER), "myapp"],
         env={"PATH": "/usr/bin:/bin", "PALMIMO_STAGING_DIR": str(staging_dir)},
-        capture_output=True,
-        text=True,
     )
 
-    assert result.returncode == 64
-    assert (outside_target / "sub" / "file").read_text(encoding="utf-8") == "keep me"
-
-
-@pytest.mark.parametrize(
-    ("layout", "mode"),
-    [("locked/file", 0o000), ("locked/sub/file", 0o555)],
-    ids=["unreadable-dir", "read-only-dir-with-subdir"],
-)
-def test_app_sync_helper_purges_a_tree_with_a_locked_directory(tmp_path: Path, layout: str, mode: int) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("root can remove locked directories without exercising the retry")
-
-    staging_dir = tmp_path / "apps" / ".staging"
-    (staging_dir / "myapp").mkdir(parents=True)
-    target = tmp_path / "apps" / ".trash" / "myapp"
-    leaf = target / layout
-    leaf.parent.mkdir(parents=True)
-    leaf.write_text("remove me", encoding="utf-8")
-    (target / "locked").chmod(mode)
-    (staging_dir / "myapp" / "sync.json").write_text(json.dumps({"purge": str(target)}), encoding="utf-8")
-
-    result = subprocess.run(
-        [sys.executable, str(APP_SYNC_HELPER), "myapp"],
-        env={"PATH": "/usr/bin:/bin", "PALMIMO_STAGING_DIR": str(staging_dir)},
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert not target.exists()
+    assert result.returncode != 0
+    assert payload.is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -1194,6 +1289,132 @@ def test_app_launch_execs_uv_run_with_the_portal_selected_python(
     assert result.returncode == 0, result.stdout + result.stderr
     logged = uv_log.read_text(encoding="utf-8").splitlines()
     assert logged == [f"run --frozen --no-sync --project {project_dir} {expected_python_args}-- myapp --foo"]
+
+
+@pytest.mark.parametrize("case", ["missing", "symlink", "file", "unwritable", "unsearchable", "writable"])
+def test_app_launch_exports_only_usable_data_dir(tmp_path: Path, case: str) -> None:
+    data_dir = tmp_path / "data"
+    if case == "symlink":
+        data_dir.symlink_to(tmp_path, target_is_directory=True)
+    elif case == "file":
+        data_dir.touch()
+    elif case in {"unwritable", "unsearchable", "writable"}:
+        data_dir.mkdir()
+        data_dir.chmod({"unwritable": 0o555, "unsearchable": 0o200, "writable": 0o755}[case])
+        if case != "writable" and os.access(data_dir, os.W_OK | os.X_OK):
+            pytest.skip("the current user bypasses directory permissions")
+
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nprintf "%s" "${PALMIMO_DATA_DIR-unset}"\n')
+    uv.chmod(0o755)
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    app_run_dir = tmp_path / "myapp"
+    app_run_dir.mkdir()
+    (app_run_dir / "argv.json").write_text(json.dumps({"argv": ["myapp"], "project": str(tmp_path)}))
+
+    result = subprocess.run(
+        [sys.executable, str(APP_LAUNCH_HELPER), "myapp"],
+        env={"PATH": str(tmp_path), "PALMIMO_RUN_DIR": str(tmp_path), "PALMIMO_DATA_DIR": str(data_dir)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == (str(data_dir) if case == "writable" else "unset")
+
+
+@pytest.fixture(params=["app-data", "apps"])
+def purge_entry(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], int]:
+    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
+    roots = {"app-data": tmp_path / "unused-app-data", "apps": tmp_path / "unused-apps"}
+    roots[request.param] = tmp_path / "trash"
+    monkeypatch.setitem(main.__globals__, "TRASH_ROOTS", roots)
+    options = ["--trash", "apps"] if request.param == "apps" else []
+
+    def run(token: str) -> int:
+        return main([*options, token])
+
+    return run
+
+
+@pytest.mark.parametrize("token", ["..", "../outside", "nested/job", "-option", "A", "a" * 41, "job\n"])
+def test_app_data_purge_rejects_invalid_token(tmp_path: Path, token: str, purge_entry: Callable[[str], int]) -> None:
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    in_trash = trash / "job"
+    in_trash.mkdir()
+    (trash / token).mkdir(parents=True, exist_ok=True)
+    entries = sorted(trash.iterdir())
+
+    if token.startswith("-"):
+        with pytest.raises(SystemExit) as exit_info:
+            purge_entry(token)
+        assert exit_info.value.code == 2
+    else:
+        assert purge_entry(token) != 0
+    assert sorted(tmp_path.iterdir()) == [outside, trash]
+    assert sorted(trash.iterdir()) == entries
+
+
+@pytest.mark.parametrize("kind", ["symlink", "file", "fifo", "directory", "missing"])
+def test_app_data_purge_removes_only_the_requested_entry(
+    tmp_path: Path, kind: str, purge_entry: Callable[[str], int]
+) -> None:
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    payload = outside / "keep"
+    payload.touch()
+    entry = trash / "job"
+    if kind == "symlink":
+        entry.symlink_to(outside, target_is_directory=True)
+    elif kind == "file":
+        entry.touch()
+    elif kind == "fifo":
+        os.mkfifo(entry)
+    elif kind == "directory":
+        entry.mkdir()
+        (entry / "nested-link").symlink_to(outside, target_is_directory=True)
+
+    sibling = trash / "other-job"
+    sibling.mkdir()
+    assert purge_entry("job") == 0
+    assert list(trash.iterdir()) == [sibling]
+    assert payload.is_file()
+
+
+def test_app_data_purge_rejects_symlink_trash_root(tmp_path: Path, purge_entry: Callable[[str], int]) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    entry = outside / "job"
+    entry.mkdir()
+    trash = tmp_path / "trash"
+    trash.symlink_to(outside, target_is_directory=True)
+
+    assert purge_entry("job") != 0
+    assert entry.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0, reason="requires root on Linux")
+def test_app_data_purge_removes_locked_tree(tmp_path: Path, purge_entry: Callable[[str], int]) -> None:
+    entry = tmp_path / "trash" / "job"
+    locked = entry / "sticky" / "locked"
+    locked.mkdir(parents=True)
+    payload = locked / "payload"
+    payload.touch()
+    os.chown(locked.parent, 65534, 65534)
+    locked.parent.chmod(0o1777)
+    os.chown(locked, 65533, 65533)
+    locked.chmod(0o000)
+
+    assert purge_entry("job") == 0
+    assert not entry.exists()
 
 
 def test_previous_release_filter_selects_a_release_using_its_own_tag_name(tmp_path: Path) -> None:
@@ -1759,6 +1980,26 @@ def test_polkit_rules_grant_only_the_intended_unit_names(unit: str, expect_allow
 )
 def test_polkit_rules_grant_only_the_intended_unit_verbs(verb: str, expect_allowed: bool) -> None:
     assert (verb in _polkit_allowed_verbs()) is expect_allowed
+
+
+@pytest.mark.parametrize(
+    ("path", "unit_name"),
+    [
+        (POLKIT_APP_DATA_PURGE_RULES, "palmimo-app-data-purge"),
+        (POLKIT_APP_PURGE_RULES, "palmimo-app-purge"),
+    ],
+)
+def test_app_data_purge_polkit_grants_portal_start_only(path: Path, unit_name: str) -> None:
+    rule = path.read_text(encoding="utf-8")
+    unit = re.search(rf"/\^{unit_name}@(.*)\\\.service\$/\.test\(unit\)", rule)
+    assert unit
+    token = runpy.run_path(str(APP_DATA_PURGE_HELPER))["TOKEN_PATTERN"]
+    _, sync = _polkit_unit_regexes()
+    assert f"^{unit[1]}$" == token.pattern
+    assert sync == rf"^palmimo-app-sync@{unit[1]}\.service$"
+    assert re.findall(r'action\.lookup\("verb"\) === "([^"]+)"', rule) == ["start"]
+    assert re.findall(r'subject\.user !== "([^"]+)"', rule) == ["user"]
+    assert re.findall(r'action\.id !== "([^"]+)"', rule) == ["org.freedesktop.systemd1.manage-units"]
 
 
 def test_polkit_comitup_rule_grants_only_start_and_stop_of_comitup() -> None:

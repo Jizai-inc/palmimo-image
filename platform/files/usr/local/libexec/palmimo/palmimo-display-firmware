@@ -680,8 +680,8 @@ def asset_commands(args: Any, paths: Paths, hardware: Hardware) -> tuple[dict[st
         if args.action == "status":
             return store.status(), 0
         if args.action == "replace":
-            store.replace(args.app, args.source)
-        elif args.action == "install":
+            return {"ok": True, "reason": None, "digest": store.replace(args.app, args.source)}, 0
+        if args.action == "install":
             store.install(args.app, args.name, args.source)
         elif args.action == "uninstall":
             store.uninstall(args.app)

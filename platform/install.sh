@@ -29,6 +29,9 @@
 # "zero or nonzero".
 set -euo pipefail
 
+# Portal removes staging as user, so root-owned bytecode would block the next update.
+export PYTHONDONTWRITEBYTECODE=1
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFEST="${SCRIPT_DIR}/manifest.json"
 FILES_DIR="${SCRIPT_DIR}/files"
@@ -396,8 +399,9 @@ install_bundle_cache() {
   # time) -- see manifest owns.bundle_cache. Built in a .tmp sibling and
   # swapped in so a concurrent/interrupted verify never sees a half-copied
   # tree.
-  local dest="${ROOT%/}/var/lib/palmimo/platform/current"
-  local tmp="${ROOT%/}/var/lib/palmimo/platform/current.tmp"
+  local platform_dir="${ROOT%/}/var/lib/palmimo/platform"
+  local dest="$platform_dir/current"
+  local tmp="$platform_dir/current.tmp"
   rm -rf "$tmp"
   mkdir -p "$tmp"
   cp -a "${SCRIPT_DIR}/manifest.json" "${SCRIPT_DIR}/install.sh" "${SCRIPT_DIR}/manifest_tool.py" \
@@ -416,6 +420,8 @@ install_bundle_cache() {
   fi
   mv "$tmp" "$dest"
   rm -rf "${dest}.old"
+  # Portal renames a staging it cannot remove to staging.stale-<token> beside it.
+  rm -rf "$platform_dir"/staging.stale-* || log "could not remove old stagings in $platform_dir"
 }
 
 remove_retired_paths() {

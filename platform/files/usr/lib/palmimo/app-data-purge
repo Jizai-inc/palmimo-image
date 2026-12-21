@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Remove one entry from a Palmimo app trash directory."""
+
+import argparse
+import os
+import re
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+
+TRASH_ROOTS = {
+    "app-data": Path("/var/lib/palmimo/app-data-trash"),
+    "apps": Path("/var/lib/palmimo/apps/.trash"),
+}
+TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+
+
+def purge(token: str, trash_root: Path) -> None:
+    if TOKEN_PATTERN.fullmatch(token) is None:
+        raise ValueError(f"invalid token {token!r}")
+
+    fd = os.open(trash_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            mode = os.stat(token, dir_fd=fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                shutil.rmtree(token, dir_fd=fd)
+            else:
+                os.unlink(token, dir_fd=fd)
+        except FileNotFoundError:
+            # Only absence of the entry itself counts as a completed purge.
+            try:
+                os.stat(token, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            raise
+    finally:
+        os.close(fd)
+
+
+def main(args: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--trash", choices=TRASH_ROOTS, default="app-data")
+    parser.add_argument("token")
+    request = parser.parse_args(args)
+
+    try:
+        purge(request.token, TRASH_ROOTS[request.trash])
+    except Exception as exc:
+        print(f"app-data-purge: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
