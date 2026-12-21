@@ -1,6 +1,6 @@
 {
-  "version": 15,
-  "requires_portal": "0.3.11",
+  "version": 16,
+  "requires_portal": "0.4.0",
   "restart_portal": true,
   "summary": "App execution platform with protected device identity relocation, app sandboxes, shared resources, display firmware, and OpenTelemetry Collector.",
   "owns": {
@@ -108,12 +108,6 @@
         "mode": "0644"
       },
       {
-        "path": "usr/local/lib/palmimo/display-firmware/face_serial.bin.gz",
-        "owner": "root",
-        "group": "root",
-        "mode": "0644"
-      },
-      {
         "path": "usr/local/lib/palmimo/display-firmware/firmware.json",
         "owner": "root",
         "group": "root",
@@ -193,6 +187,246 @@
       },
       {
         "path": "usr/share/doc/palmimo-otelcol/THIRD_PARTY_NOTICES.txt",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/lib/palmimo/display-firmware/face_serial_v1.bin.gz",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/libexec/palmimo/palmimo-display-assets",
+        "owner": "root",
+        "group": "root",
+        "mode": "0755"
+      },
+      {
+        "path": "usr/local/libexec/palmimo/display_assets.py",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/catalog.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/angry.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/batsu.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/curious.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/excited.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/groove.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/happy.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/love.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/maru.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/sad.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/shy.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/sleeping.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/sleepy.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/surprise.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/system.idle.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/system.sleep.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/system.wake.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/thinking.bin",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/lib/palmimo/display-firmware/face_serial_v2.bin.gz",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/share/doc/palmimo-display-firmware/NOTICE-v2",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/angry.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/batsu.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/curious.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/excited.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/groove.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/happy.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/love.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/maru.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/sad.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/shy.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/sleeping.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/sleepy.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/surprise.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/system.idle.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/system.sleep.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/system.wake.json",
+        "owner": "root",
+        "group": "root",
+        "mode": "0644"
+      },
+      {
+        "path": "usr/local/share/palmimo/display-assets/source/thinking.json",
         "owner": "root",
         "group": "root",
         "mode": "0644"
@@ -370,7 +604,8 @@
       "picotool",
       "python3-serial",
       "python3-zbar",
-      "libturbojpeg0"
+      "libturbojpeg0",
+      "python3-pil"
     ],
     "repair_root_owned": [
       ".",
@@ -400,7 +635,8 @@
     }
   },
   "retired": [
-    "usr/local/bin/otelcol-contrib"
+    "usr/local/bin/otelcol-contrib",
+    "usr/local/lib/palmimo/display-firmware/face_serial.bin.gz"
   ],
   "reflash_required": false
 }

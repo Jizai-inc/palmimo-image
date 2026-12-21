@@ -1,5 +1,17 @@
 {
-  "version": "0.1.3+36006f5",
-  "sha256": "d08ee4aef0633f2640850eab1cd0f3f7cdec207353218b8cff5726baa3507a91",
-  "source_commit": "36006f53ed9af6ebfa319c089e130bffac1a0a1d"
+  "schema": 2,
+  "firmware": {
+    "1": {
+      "version": "0.1.3+36006f5",
+      "sha256": "d08ee4aef0633f2640850eab1cd0f3f7cdec207353218b8cff5726baa3507a91",
+      "source_commit": "36006f53ed9af6ebfa319c089e130bffac1a0a1d",
+      "file": "face_serial_v1.bin.gz"
+    },
+    "2": {
+      "version": "2.0.0+538b9d9b",
+      "sha256": "d87c545610aa1c8056e5cb1b4f5f35dee0e18c61f4e0886608724e7f868e8ae7",
+      "source_commit": "538b9d9b45439e5a5537dcbbbe8f32a64e1dd8e6",
+      "file": "face_serial_v2.bin.gz"
+    }
+  }
 }
