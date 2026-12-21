@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Sync an app's dependencies -- or purge a leftover -- as palmimo-app.
+"""Sync an app's dependencies as palmimo-app.
 
 Runs as the palmimo-app-sync unit's own user -- never as the Portal's own
 uid ("user"), which is where an untrusted pyproject's build backend / path
-deps would otherwise execute, and which cannot delete the 0700 directories
-an app creates as uid palmimo-app either. Reads
+deps would otherwise execute. Reads
 /var/lib/palmimo/apps/.staging/<name>/sync.json, written by the Portal
 before starting the unit; see palmimo-app-sync@.service and
 doc/design/palmimo-app-platform.md (palmimo-devkit monorepo) for the
@@ -15,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -23,16 +21,8 @@ from pathlib import Path
 
 
 # Overridable so tests can point this at a tmp directory instead of the
-# real (root-owned) /var/lib/palmimo/apps tree. TRASH_DIR defaults as a
-# sibling of STAGING_DIR so overriding just PALMIMO_STAGING_DIR (as the
-# sync tests already do) keeps both roots consistent with each other.
+# real (root-owned) staging tree.
 STAGING_DIR = Path(os.environ.get("PALMIMO_STAGING_DIR", "/var/lib/palmimo/apps/.staging"))
-TRASH_DIR = Path(os.environ.get("PALMIMO_TRASH_DIR", str(STAGING_DIR.parent / ".trash")))
-
-# Exit 64 (EX_USAGE): a purge request naming a path outside these roots is
-# a caller bug, not a filesystem error -- distinct from the exit codes
-# `uv` itself can return.
-EX_USAGE = 64
 
 
 def _run(argv: list[str], *, env: dict[str, str] | None = None) -> int:
@@ -71,45 +61,6 @@ def _run_uv(argv: list[str], *, env: dict[str, str] | None = None, requires_pyth
             file=sys.stderr,
         )
     return result.returncode
-
-
-_RETRIED: set[str] = set()
-
-
-def _chmod_and_retry(_: object, path: str, exc_info: tuple[type, BaseException, object]) -> None:
-    # A path that still fails after its own and its parent's chmod cannot be fixed by a
-    # further retry; re-raising ends the walk instead of recursing on the same path.
-    if path in _RETRIED:
-        raise exc_info[1]
-    _RETRIED.add(path)
-    target = Path(path)
-    try:
-        os.chmod(target.parent, 0o700)
-        os.chmod(target, 0o700)
-    except FileNotFoundError:
-        return
-    if target.is_dir():
-        shutil.rmtree(target, onerror=_chmod_and_retry)
-        return
-    try:
-        target.unlink()
-    except FileNotFoundError:
-        pass
-
-
-def _purge(raw_path: str) -> int:
-    target = Path(raw_path).resolve()
-    allowed_roots = (STAGING_DIR.resolve(), TRASH_DIR.resolve())
-    # Strictly under one of the roots, never the root itself -- purging
-    # .staging/ or .trash/ wholesale would take every other app's
-    # in-flight job down with it.
-    if not any(target != root and target.is_relative_to(root) for root in allowed_roots):
-        print(f"app-sync: refusing to purge {target} -- outside {allowed_roots}", file=sys.stderr)
-        return EX_USAGE
-
-    if target.exists():
-        shutil.rmtree(target, onerror=_chmod_and_retry)
-    return 0 if not target.exists() else 1
 
 
 def _sync(spec: dict, name: str) -> int:
@@ -179,7 +130,8 @@ def main() -> int:
         return 1
 
     if "purge" in spec:
-        return _purge(spec["purge"])
+        print("app-sync: purge is not supported on this platform", file=sys.stderr)
+        return 1
     return _sync(spec, name)
 
 
