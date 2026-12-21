@@ -304,9 +304,12 @@ def test_install_rejects_invalid_asset_names(
 def test_asset_operations_reject_invalid_app_ids(
     rig: tuple[Any, Flash], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
 ) -> None:
+    paths, flash = rig
+    installed(paths, "a.demo", "keep", asset())
     assert invoke(monkeypatch, capsys, "uninstall", app)[0] != 0
     assert invoke(monkeypatch, capsys, "sync", "--app", app, "--json")[0] != 0
-    assert not rig[1].commands
+    assert (paths.assets / "apps/a.demo/keep.bin").read_bytes() == asset()
+    assert not flash.commands
 
 
 @pytest.mark.parametrize("bad", [b"bad", b"SPAF", b"x" * 6_275_073])
@@ -831,25 +834,31 @@ def test_status_reports_effective_defaults_apps_and_orphans(
     assert result["standard"][1]["name"] == "system.idle"
     assert result["standard"][1]["overridden"] is False
     assert result["apps"] == {
-        "zip.first": {"bytes": 20480, "largest": 16384, "names": ["a", "b"]},
-        "zip.second": {"bytes": 8192, "largest": 8192, "names": ["c"]},
+        "zip.first": {
+            "bytes": 20480,
+            "largest": 16384,
+            "names": ["a", "b"],
+            "digest": "2b6476a23b9808d34282d7a7f6a260e74c1d96d8971fb29210c4fe558a01ce86",
+        },
+        "zip.second": {
+            "bytes": 8192,
+            "largest": 8192,
+            "names": ["c"],
+            "digest": "b108c1d52a622b1a5ef8e63210d8f57a94c6aba9401139e4550af261d16df138",
+        },
     }
     assert result["orphan_overrides"] == ["removed"]
     assert not flash.commands
 
 
-@pytest.mark.parametrize("damage", ["unexpected-file", "symlink", "bad-default", "bad-override"])
-def test_status_rejects_invalid_store_content(
+@pytest.mark.parametrize("damage", ["bad-default", "bad-override"])
+def test_status_rejects_invalid_standard_content(
     rig: tuple[Any, Flash], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str
 ) -> None:
     paths, flash = rig
     standard(paths, "happy", asset())
     installed(paths, "zip.demo", "a", asset())
-    if damage == "unexpected-file":
-        (paths.assets / "apps/zip.demo/extra.txt").write_text("x")
-    elif damage == "symlink":
-        (paths.assets / "apps/zip.demo/link.bin").symlink_to(paths.catalog / "happy.bin")
-    elif damage == "bad-default":
+    if damage == "bad-default":
         (paths.catalog / "happy.bin").write_bytes(b"bad")
     else:
         (paths.assets / "overrides").mkdir()
@@ -857,6 +866,110 @@ def test_status_rejects_invalid_store_content(
     code, result = invoke(monkeypatch, capsys, "status", "--json")
     assert code == 1 and result["ok"] is False
     assert not flash.commands
+
+
+@pytest.fixture(params=["bad-bin", "unexpected-file", "symlink", "empty"])
+def damaged_collection(rig: tuple[Any, Flash], request: pytest.FixtureRequest) -> Path:
+    paths, _ = rig
+    target = paths.assets / "apps/zip.demo"
+    target.mkdir(parents=True)
+    if request.param == "bad-bin":
+        (target / "bad.bin").write_bytes(b"SPAF")
+    elif request.param == "unexpected-file":
+        (target / "extra.txt").write_text("x")
+    elif request.param == "symlink":
+        (target / "link.bin").symlink_to(paths.catalog / "catalog.json")
+    return target
+
+
+def test_status_isolates_damaged_app_collection(
+    rig: tuple[Any, Flash],
+    damaged_collection: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths, flash = rig
+    installed(paths, "zip.other", "keep", asset())
+    code, result = invoke(monkeypatch, capsys, "status", "--json")
+    assert code == 0, result
+    invalid = result["apps"][damaged_collection.name]
+    assert invalid.keys() == {"invalid", "reason"}
+    assert invalid["invalid"] is True and isinstance(invalid["reason"], str) and invalid["reason"]
+    assert result["apps"]["zip.other"] == {
+        "bytes": 4096,
+        "largest": 4096,
+        "names": ["keep"],
+        "digest": "aa6d9a930764b0a071c7424165ebf38d2c42e4afe0c29068455582d5ee8cbb7c",
+    }
+    assert not flash.commands
+
+
+@pytest.mark.parametrize("name", ["Bad ID", ".old-invalid", ".replace-invalid", ".hidden"])
+def test_status_reports_invalid_directory_name_and_uninstall_removes_it(
+    rig: tuple[Any, Flash], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    paths, _ = rig
+    installed(paths, name, "a", asset())
+    code, result = invoke(monkeypatch, capsys, "status", "--json")
+    assert code == 0, result
+    assert result["apps"][name]["invalid"] is True
+    assert result["apps"][name]["reason"]
+    assert invoke(monkeypatch, capsys, "uninstall", "--", name) == (0, {"ok": True, "reason": None})
+    assert not (paths.assets / "apps" / name).exists()
+
+
+@pytest.mark.parametrize("action", ["replace", "uninstall"])
+def test_asset_mutation_repairs_damaged_collection(
+    damaged_collection: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+) -> None:
+    source = tmp_path / "staging"
+    source.mkdir()
+    data = asset(value=1)
+    (source / "new.bin").write_bytes(data)
+    args = (action, damaged_collection.name, str(source)) if action == "replace" else (action, damaged_collection.name)
+    code, result = invoke(monkeypatch, capsys, *args)
+    assert code == 0 and result["ok"] is True, result
+    if action == "replace":
+        assert {p.name: p.read_bytes() for p in damaged_collection.iterdir()} == {"new.bin": data}
+    else:
+        assert not damaged_collection.exists()
+
+
+@pytest.mark.parametrize(
+    "files, digest",
+    [
+        ({}, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ({"a": asset(), "a-b": asset(value=1)}, "0f26bde245e62832baf9a4002d327e12a4457c1d90f5062b919c2c32e237629b"),
+    ],
+)
+def test_replace_digest_matches_name_order_and_status(
+    rig: tuple[Any, Flash],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, bytes],
+    digest: str,
+) -> None:
+    paths, _ = rig
+    installed(paths, "zip.demo", "old", asset())
+    source = tmp_path / "staging"
+    source.mkdir()
+    for name, data in files.items():
+        (source / f"{name}.bin").write_bytes(data)
+    assert invoke(monkeypatch, capsys, "replace", "zip.demo", str(source)) == (
+        0,
+        {"ok": True, "reason": None, "digest": digest},
+    )
+    code, result = invoke(monkeypatch, capsys, "status", "--json")
+    assert code == 0, result
+    if files:
+        assert result["apps"]["zip.demo"]["digest"] == digest
+    else:
+        assert "zip.demo" not in result["apps"]
 
 
 @pytest.mark.parametrize("case", ["new", "changed", "empty"])
@@ -877,7 +990,8 @@ def test_replace_publishes_complete_app_collection(
     expected = {} if case == "empty" else {"a.bin": asset(2, 1), "c.bin": asset(3, 2)}
     for name, data in expected.items():
         (source / name).write_bytes(data)
-    assert invoke(monkeypatch, capsys, "replace", "zip.demo", str(source)) == (0, {"ok": True, "reason": None})
+    code, result = invoke(monkeypatch, capsys, "replace", "zip.demo", str(source))
+    assert code == 0 and result["ok"] is True and result["reason"] is None
     target = paths.assets / "apps/zip.demo"
     assert {p.name: p.read_bytes() for p in target.glob("*")} == expected
     assert target.exists() is bool(expected)
@@ -1118,6 +1232,7 @@ def test_override_checks_all_apps_and_reports_maximum_shortfall(
 ) -> None:
     paths, _ = rig
     standard(paths, "happy", asset(256) if reset else asset())
+    installed(paths, "zip.broken", "bad", b"SPAF")
     for app in ("zip.first", "zip.second"):
         for i in range(12):
             installed(paths, app, f"part{i}", asset(256))

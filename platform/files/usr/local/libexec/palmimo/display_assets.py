@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -27,6 +28,7 @@ CAPACITY = (16 - 2) * 1024 * 1024 - 2 * 4096
 DIRECTORY_CAPACITY = 4092 - 16
 DIRECTORY_ENTRIES = 254
 APP = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\.[a-z][a-z0-9-]{0,39}")
+WORK_COLLECTION = re.compile(rf"\.(old|replace)-({APP.pattern})")
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 CRC = re.compile(r"[0-9a-f]{8}")
 
@@ -59,6 +61,14 @@ def shortfall(standard: dict[str, bytes], app: dict[str, bytes], owner: str | No
     return max(0, sum(sizes) + max(sizes, default=0) - CAPACITY), (
         "Assets exceed display capacity including replacement space"
     )
+
+
+def collection_digest(files: dict[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        content_hash = hashlib.sha256(files[name]).hexdigest()
+        digest.update(f"{name}\0{content_hash}\n".encode("ascii"))
+    return digest.hexdigest()
 
 
 def remove_collection(path: Path) -> None:
@@ -260,30 +270,39 @@ class Store:
             result[name] = data
         return result
 
-    def app_names(self) -> list[str]:
+    def app_entries(self) -> list[str]:
         try:
             with directory(self.root / "apps") as parent:
-                names = [app_id(name) for name in sorted(os.listdir(parent)) if not name.startswith(".")]
-            for name in names:
-                with directory(self.root / "apps" / name):
-                    pass
-            return names
+                return sorted(os.listdir(parent))
         except FileNotFoundError:
             return []
 
+    def app_collections(self) -> Iterator[tuple[str, dict[str, bytes] | str]]:
+        for app in self.app_entries():
+            try:
+                app_id(app)
+                files = self.blobs(self.root / "apps" / app)
+                if not files:
+                    raise StoreError("Empty app collection")
+            except StoreError as error:
+                yield app, str(error)
+            except OSError as error:
+                yield app, error.strerror or str(error)
+            else:
+                yield app, files
+
     def cleanup(self) -> None:
-        try:
-            with directory(self.root / "apps") as parent:
-                names = sorted(os.listdir(parent))
-        except FileNotFoundError:
-            return
+        names = self.app_entries()
         for name in names:
-            if name.startswith(".old-") and name[5:] not in names:
-                app = app_id(name[5:])
+            work = WORK_COLLECTION.fullmatch(name)
+            if work is None:
+                continue
+            kind, app = work.groups()
+            if kind == "old" and app not in names:
                 with directory(self.root / "apps" / name), directory(self.root / "apps") as parent:
                     os.rename(name, app, src_dir_fd=parent, dst_dir_fd=parent)
                     os.fsync(parent)
-            elif name.startswith((".replace-", ".old-")):
+            else:
                 remove_collection(self.root / "apps" / name)
 
     def install(self, app: str, name: str, source: Path) -> None:
@@ -295,16 +314,21 @@ class Store:
             atomic_file(self.root / "apps" / app / f"{name}.bin", data)
 
     def uninstall(self, app: str) -> None:
-        app_id(app)
+        if app in ("", ".", "..") or "/" in app or "\0" in app or WORK_COLLECTION.fullmatch(app):
+            raise StoreError("Invalid app ID")
         with self.transaction(wait_s=120):
+            # A malformed ID must match a literal entry even on case-insensitive filesystems.
+            if APP.fullmatch(app) is None and app not in self.app_entries():
+                raise StoreError("Invalid app ID")
             remove_collection(self.root / "apps" / app)
 
-    def replace(self, app: str, source: Path) -> None:
+    def replace(self, app: str, source: Path) -> str:
         app_id(app)
         candidate = self.blobs(source)
         shortage = shortfall(self.standard_files(), candidate, app)
         if shortage[0]:
             raise CapacityError(*shortage)
+        digest = collection_digest(candidate)
         with self.transaction(wait_s=120):
             # A waiting writer must not rely on the override snapshot from before the lock.
             shortage = shortfall(self.standard_files(), candidate, app)
@@ -313,7 +337,7 @@ class Store:
             apps = self.root / "apps"
             if not candidate:
                 remove_collection(apps / app)
-                return
+                return digest
             staging, previous = f".replace-{app}", f".old-{app}"
             with directory(apps, create=True) as parent:
                 try:
@@ -337,6 +361,7 @@ class Store:
                 os.fsync(parent)
                 if existing:
                     remove_collection(apps / previous)
+        return digest
 
     def override(self, name: str, source: Path | None) -> None:
         asset_name(name)
@@ -352,7 +377,9 @@ class Store:
                 candidate = data if data is not None else read_file(self.catalog / f"{name}.bin")
                 self.inspect(candidate)
                 standard[name] = candidate
-                shortages = [shortfall(standard, self.blobs(self.root / "apps" / app), app) for app in self.app_names()]
+                shortages = [
+                    shortfall(standard, files, app) for app, files in self.app_collections() if isinstance(files, dict)
+                ]
                 shortage = max(shortages, key=lambda item: item[0], default=shortfall(standard, {}, None))
                 if shortage[0]:
                     raise CapacityError(*shortage)
@@ -394,10 +421,17 @@ class Store:
                     }
                 )
             apps = {}
-            for app in self.app_names():
-                files = self.blobs(self.root / "apps" / app)
+            for app, files in self.app_collections():
+                if isinstance(files, str):
+                    apps[app] = {"invalid": True, "reason": files}
+                    continue
                 sizes = [(len(data) + 4095) // 4096 * 4096 for data in files.values()]
-                apps[app] = {"bytes": sum(sizes), "largest": max(sizes, default=0), "names": list(files)}
+                apps[app] = {
+                    "bytes": sum(sizes),
+                    "largest": max(sizes),
+                    "names": list(files),
+                    "digest": collection_digest(files),
+                }
             orphans = [name for name in self.blob_names(self.root / "overrides", missing=True) if name not in names]
             return {"capacity": CAPACITY, "standard": standard, "apps": apps, "orphan_overrides": orphans}
 
