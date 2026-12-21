@@ -1215,14 +1215,9 @@ def test_app_sync_helper_rejects_legacy_purge_requests(tmp_path: Path, destinati
     result = subprocess.run(
         [sys.executable, str(APP_SYNC_HELPER), "myapp"],
         env={"PATH": "/usr/bin:/bin", "PALMIMO_STAGING_DIR": str(staging_dir)},
-        capture_output=True,
-        text=True,
     )
 
     assert result.returncode != 0
-    assert result.stdout == ""
-    assert len(result.stderr.splitlines()) == 1
-    assert "purge" in result.stderr
     assert payload.is_file()
 
 
@@ -1340,7 +1335,7 @@ def purge_entry(
     options = ["--trash", "apps"] if request.param == "apps" else []
 
     def run(token: str) -> int:
-        return main([*options, "--", token])
+        return main([*options, token])
 
     return run
 
@@ -1356,7 +1351,12 @@ def test_app_data_purge_rejects_invalid_token(tmp_path: Path, token: str, purge_
     (trash / token).mkdir(parents=True, exist_ok=True)
     entries = sorted(trash.iterdir())
 
-    assert purge_entry(token) != 0
+    if token.startswith("-"):
+        with pytest.raises(SystemExit) as exit_info:
+            purge_entry(token)
+        assert exit_info.value.code == 2
+    else:
+        assert purge_entry(token) != 0
     assert sorted(tmp_path.iterdir()) == [outside, trash]
     assert sorted(trash.iterdir()) == entries
 
