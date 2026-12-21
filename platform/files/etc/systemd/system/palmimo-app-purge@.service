@@ -1,0 +1,24 @@
+[Unit]
+Description=Purge Palmimo app leftovers %i
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/lib/palmimo/app-data-purge --trash apps %i
+TemporaryFileSystem=/var/lib/palmimo:ro
+BindPaths=/var/lib/palmimo/apps/.trash
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=none
+SystemCallFilter=@system-service
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER
+LimitNOFILE=524288
+TimeoutStartSec=300

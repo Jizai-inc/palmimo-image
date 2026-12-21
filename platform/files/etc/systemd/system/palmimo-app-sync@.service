@@ -41,10 +41,6 @@ NoNewPrivileges=yes
 TemporaryFileSystem=/var/lib/palmimo:ro
 BindPaths=/var/lib/palmimo/apps/.staging/%i
 BindReadOnlyPaths=/var/lib/palmimo/uv-python
-# .trash: apps create 0700 dirs as uid palmimo-app that the Portal's own
-# uid cannot delete -- the Portal drives this unit to purge them (see
-# app-sync's "purge" request handling) after moving them here.
-BindPaths=/var/lib/palmimo/apps/.trash
 # ProtectProc only hides processes owned by other users. Portal prevents sync
 # while an app is running, because these units share the palmimo-app uid.
 ProtectProc=invisible
