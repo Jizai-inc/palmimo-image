@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Remove one entry from the app-data trash."""
+"""Remove one entry from a Palmimo app trash directory."""
 
+import argparse
 import os
 import re
 import shutil
@@ -9,7 +10,10 @@ import sys
 from pathlib import Path
 
 
-TRASH_ROOT = Path("/var/lib/palmimo/app-data-trash")
+TRASH_ROOTS = {
+    "app-data": Path("/var/lib/palmimo/app-data-trash"),
+    "apps": Path("/var/lib/palmimo/apps/.trash"),
+}
 TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 
 
@@ -36,11 +40,14 @@ def purge(token: str, trash_root: Path) -> None:
         os.close(fd)
 
 
-def main(args: list[str], trash_root: Path) -> int:
+def main(args: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--trash", choices=TRASH_ROOTS, default="app-data")
+    parser.add_argument("token")
+    request = parser.parse_args(args)
+
     try:
-        if len(args) != 1:
-            raise ValueError("expected one token")
-        purge(args[0], trash_root)
+        purge(request.token, TRASH_ROOTS[request.trash])
     except Exception as exc:
         print(f"app-data-purge: {exc}", file=sys.stderr)
         return 1
@@ -48,4 +55,4 @@ def main(args: list[str], trash_root: Path) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:], TRASH_ROOT))
+    sys.exit(main(sys.argv[1:]))

@@ -753,8 +753,15 @@ Portal が自分の uid で消せないもの（アプリが 0000 にしたデ�
 `palmimo-app-data-purge@<token>.service`（root の oneshot。`app-data-trash` だけを bind し、
 capability は `CAP_DAC_OVERRIDE` と `CAP_FOWNER` だけ）を start して消す。uid
 `palmimo-app` で消さないのは、`ProtectProc=invisible` が同じ uid を隠さず、動作中の
-別のアプリから消去中のデータが `/proc` 越しに見えるため。`apps/.trash` を通さないのは、
-そこが同期 unit（信頼しないビルドを動かす）から見えるため。
+別のアプリから消去中のデータが `/proc` 越しに見えるため。
+
+platform 15 では、アプリのインストール残骸を Portal が
+`/var/lib/palmimo/apps/.trash/<token>` へ rename し、
+`palmimo-app-purge@<token>.service` を start して消す。この unit はアプリデータ用の
+purge unit と同じ root のサンドボックスで動き、`apps/.trash` だけを bind する。
+polkit は `user` にこの unit の start を許可する。信頼しないビルドを動かす同期 unit
+からは `apps/.trash` が見えない。platform 15 は Portal 0.3.11 以上を要求し、
+旧 Portal が同期 unit に送る `purge` リクエストはエラーになる。
 
 既存機体には Portal の platform 更新で届く。SDK の更新と合わせ、共有ロックを
 使うプロセスをすべて再起動してから共有ユーザーの利用を開始する。

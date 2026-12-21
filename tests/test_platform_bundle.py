@@ -22,6 +22,7 @@ import sys
 import tarfile
 import time
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -41,8 +42,10 @@ BUILD_BUNDLE_SCRIPT = REPO_ROOT / "tools" / "build_platform_bundle.py"
 APP_UNIT = PLATFORM_DIR / "files" / "etc" / "systemd" / "system" / "palmimo-app@.service"
 APP_SYNC_UNIT = PLATFORM_DIR / "files" / "etc" / "systemd" / "system" / "palmimo-app-sync@.service"
 APP_DATA_PURGE_UNIT = APP_UNIT.with_name("palmimo-app-data-purge@.service")
+APP_PURGE_UNIT = APP_UNIT.with_name("palmimo-app-purge@.service")
 POLKIT_RULES = PLATFORM_DIR / "files" / "etc" / "polkit-1" / "rules.d" / "60-palmimo-app-platform.rules"
 POLKIT_APP_DATA_PURGE_RULES = POLKIT_RULES.with_name("65-palmimo-app-data-purge.rules")
+POLKIT_APP_PURGE_RULES = POLKIT_RULES.with_name("66-palmimo-app-purge.rules")
 POLKIT_COMITUP_RULES = PLATFORM_DIR / "files" / "etc" / "polkit-1" / "rules.d" / "62-palmimo-portal-comitup.rules"
 APP_SYNC_HELPER = PLATFORM_DIR / "files" / "usr" / "lib" / "palmimo" / "app-sync"
 APP_LAUNCH_HELPER = PLATFORM_DIR / "files" / "usr" / "lib" / "palmimo" / "app-launch"
@@ -874,6 +877,13 @@ def test_app_sync_unit_uses_a_staging_cache_and_never_downloads_python() -> None
     assert "/var/lib/palmimo/uv-cache" not in app_sync.get("BindPaths", [])
 
 
+def test_app_sync_unit_hides_apps_trash() -> None:
+    app_sync = _parse_service_section(APP_SYNC_UNIT)
+    assert app_sync["TemporaryFileSystem"] == ["/var/lib/palmimo:ro"]
+    assert app_sync["BindPaths"] == ["/var/lib/palmimo/apps/.staging/%i"]
+    assert app_sync["BindReadOnlyPaths"] == ["/var/lib/palmimo/uv-python"]
+
+
 def test_app_data_is_bound_only_to_its_own_app_unit() -> None:
     app = _parse_service_section(APP_UNIT)
     assert "/var/lib/palmimo:ro" in app["TemporaryFileSystem"]
@@ -884,13 +894,21 @@ def test_app_data_is_bound_only_to_its_own_app_unit() -> None:
     assert all("app-data" not in value for values in sync.values() for value in values)
 
 
-def test_app_data_purge_unit_sandbox() -> None:
+@pytest.mark.parametrize(
+    ("unit", "trash", "args"),
+    [
+        (APP_DATA_PURGE_UNIT, "app-data-trash", "%i"),
+        (APP_PURGE_UNIT, "apps/.trash", "--trash apps %i"),
+    ],
+    ids=["app-data", "apps"],
+)
+def test_app_data_purge_unit_sandbox(unit: Path, trash: str, args: str) -> None:
     expected = {
         "Type": "oneshot",
         "User": "root",
-        "ExecStart": "/usr/bin/python3 -I /usr/lib/palmimo/app-data-purge %i",
+        "ExecStart": f"/usr/bin/python3 -I /usr/lib/palmimo/app-data-purge {args}",
         "TemporaryFileSystem": "/var/lib/palmimo:ro",
-        "BindPaths": "/var/lib/palmimo/app-data-trash",
+        "BindPaths": f"/var/lib/palmimo/{trash}",
         "ProtectSystem": "strict",
         "ProtectHome": "yes",
         "PrivateTmp": "yes",
@@ -907,7 +925,8 @@ def test_app_data_purge_unit_sandbox() -> None:
         "TimeoutStartSec": "300",
         "CollectMode": "inactive-or-failed",
     }
-    actual = _parse_service_section(APP_DATA_PURGE_UNIT)
+    actual = _parse_service_section(unit)
+    assert not actual.get("BindReadOnlyPaths")
     assert {key: actual.get(key) for key in expected} == {key: [value] for key, value in expected.items()}
 
 
@@ -1182,13 +1201,16 @@ def test_app_sync_helper_suggests_requires_python_when_the_system_interpreter_is
     assert "add project.requires-python to pyproject.toml" in result.stderr
 
 
-def test_app_sync_helper_refuses_to_purge_a_path_outside_the_allowed_roots(tmp_path: Path) -> None:
+@pytest.mark.parametrize("destination", [".trash", ".staging", "outside"])
+def test_app_sync_helper_rejects_legacy_purge_requests(tmp_path: Path, destination: str) -> None:
     staging_dir = tmp_path / "apps" / ".staging"
-    (staging_dir / "myapp").mkdir(parents=True)
-    outside_target = tmp_path / "outside" / "secret"
-    (outside_target / "sub").mkdir(parents=True)
-    (outside_target / "sub" / "file").write_text("keep me", encoding="utf-8")
-    (staging_dir / "myapp" / "sync.json").write_text(json.dumps({"purge": str(outside_target)}), encoding="utf-8")
+    job = staging_dir / "myapp"
+    job.mkdir(parents=True)
+    target = tmp_path / "apps" / destination / "old-app"
+    target.mkdir(parents=True)
+    payload = target / "keep"
+    payload.touch()
+    (job / "sync.json").write_text(json.dumps({"purge": str(target)}), encoding="utf-8")
 
     result = subprocess.run(
         [sys.executable, str(APP_SYNC_HELPER), "myapp"],
@@ -1197,37 +1219,11 @@ def test_app_sync_helper_refuses_to_purge_a_path_outside_the_allowed_roots(tmp_p
         text=True,
     )
 
-    assert result.returncode == 64
-    assert (outside_target / "sub" / "file").read_text(encoding="utf-8") == "keep me"
-
-
-@pytest.mark.parametrize(
-    ("layout", "mode"),
-    [("locked/file", 0o000), ("locked/sub/file", 0o555)],
-    ids=["unreadable-dir", "read-only-dir-with-subdir"],
-)
-def test_app_sync_helper_purges_a_tree_with_a_locked_directory(tmp_path: Path, layout: str, mode: int) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("root can remove locked directories without exercising the retry")
-
-    staging_dir = tmp_path / "apps" / ".staging"
-    (staging_dir / "myapp").mkdir(parents=True)
-    target = tmp_path / "apps" / ".trash" / "myapp"
-    leaf = target / layout
-    leaf.parent.mkdir(parents=True)
-    leaf.write_text("remove me", encoding="utf-8")
-    (target / "locked").chmod(mode)
-    (staging_dir / "myapp" / "sync.json").write_text(json.dumps({"purge": str(target)}), encoding="utf-8")
-
-    result = subprocess.run(
-        [sys.executable, str(APP_SYNC_HELPER), "myapp"],
-        env={"PATH": "/usr/bin:/bin", "PALMIMO_STAGING_DIR": str(staging_dir)},
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert not target.exists()
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert "purge" in result.stderr
+    assert payload.is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -1333,25 +1329,42 @@ def test_app_launch_exports_only_usable_data_dir(tmp_path: Path, case: str) -> N
     assert result.stdout == (str(data_dir) if case == "writable" else "unset")
 
 
-@pytest.mark.parametrize("token", ["../outside", "-option", "A", "a" * 41, "job\n"])
-def test_app_data_purge_rejects_invalid_token(tmp_path: Path, token: str) -> None:
+@pytest.fixture(params=["app-data", "apps"])
+def purge_entry(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], int]:
+    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
+    roots = {"app-data": tmp_path / "unused-app-data", "apps": tmp_path / "unused-apps"}
+    roots[request.param] = tmp_path / "trash"
+    monkeypatch.setitem(main.__globals__, "TRASH_ROOTS", roots)
+    options = ["--trash", "apps"] if request.param == "apps" else []
+
+    def run(token: str) -> int:
+        return main([*options, "--", token])
+
+    return run
+
+
+@pytest.mark.parametrize("token", ["..", "../outside", "nested/job", "-option", "A", "a" * 41, "job\n"])
+def test_app_data_purge_rejects_invalid_token(tmp_path: Path, token: str, purge_entry: Callable[[str], int]) -> None:
     trash = tmp_path / "trash"
     trash.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     in_trash = trash / "job"
     in_trash.mkdir()
-    (trash / token).mkdir(exist_ok=True)
+    (trash / token).mkdir(parents=True, exist_ok=True)
     entries = sorted(trash.iterdir())
 
-    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
-    assert main([token], trash) != 0
+    assert purge_entry(token) != 0
     assert sorted(tmp_path.iterdir()) == [outside, trash]
     assert sorted(trash.iterdir()) == entries
 
 
 @pytest.mark.parametrize("kind", ["symlink", "file", "fifo", "directory", "missing"])
-def test_app_data_purge_removes_only_the_requested_entry(tmp_path: Path, kind: str) -> None:
+def test_app_data_purge_removes_only_the_requested_entry(
+    tmp_path: Path, kind: str, purge_entry: Callable[[str], int]
+) -> None:
     trash = tmp_path / "trash"
     trash.mkdir()
     outside = tmp_path / "outside"
@@ -1369,13 +1382,14 @@ def test_app_data_purge_removes_only_the_requested_entry(tmp_path: Path, kind: s
         entry.mkdir()
         (entry / "nested-link").symlink_to(outside, target_is_directory=True)
 
-    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
-    assert main(["job"], trash) == 0
-    assert list(trash.iterdir()) == []
+    sibling = trash / "other-job"
+    sibling.mkdir()
+    assert purge_entry("job") == 0
+    assert list(trash.iterdir()) == [sibling]
     assert payload.is_file()
 
 
-def test_app_data_purge_rejects_symlink_trash_root(tmp_path: Path) -> None:
+def test_app_data_purge_rejects_symlink_trash_root(tmp_path: Path, purge_entry: Callable[[str], int]) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     entry = outside / "job"
@@ -1383,14 +1397,13 @@ def test_app_data_purge_rejects_symlink_trash_root(tmp_path: Path) -> None:
     trash = tmp_path / "trash"
     trash.symlink_to(outside, target_is_directory=True)
 
-    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
-    assert main(["job"], trash) != 0
+    assert purge_entry("job") != 0
     assert entry.is_dir()
 
 
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0, reason="requires root on Linux")
-def test_app_data_purge_removes_locked_tree(tmp_path: Path) -> None:
-    entry = tmp_path / "job"
+def test_app_data_purge_removes_locked_tree(tmp_path: Path, purge_entry: Callable[[str], int]) -> None:
+    entry = tmp_path / "trash" / "job"
     locked = entry / "sticky" / "locked"
     locked.mkdir(parents=True)
     payload = locked / "payload"
@@ -1400,8 +1413,7 @@ def test_app_data_purge_removes_locked_tree(tmp_path: Path) -> None:
     os.chown(locked, 65533, 65533)
     locked.chmod(0o000)
 
-    main = runpy.run_path(str(APP_DATA_PURGE_HELPER))["main"]
-    assert main(["job"], tmp_path) == 0
+    assert purge_entry("job") == 0
     assert not entry.exists()
 
 
@@ -1970,9 +1982,16 @@ def test_polkit_rules_grant_only_the_intended_unit_verbs(verb: str, expect_allow
     assert (verb in _polkit_allowed_verbs()) is expect_allowed
 
 
-def test_app_data_purge_polkit_grants_portal_start_only() -> None:
-    rule = POLKIT_APP_DATA_PURGE_RULES.read_text(encoding="utf-8")
-    unit = re.search(r"/\^palmimo-app-data-purge@(.*)\\\.service\$/\.test\(unit\)", rule)
+@pytest.mark.parametrize(
+    ("path", "unit_name"),
+    [
+        (POLKIT_APP_DATA_PURGE_RULES, "palmimo-app-data-purge"),
+        (POLKIT_APP_PURGE_RULES, "palmimo-app-purge"),
+    ],
+)
+def test_app_data_purge_polkit_grants_portal_start_only(path: Path, unit_name: str) -> None:
+    rule = path.read_text(encoding="utf-8")
+    unit = re.search(rf"/\^{unit_name}@(.*)\\\.service\$/\.test\(unit\)", rule)
     assert unit
     token = runpy.run_path(str(APP_DATA_PURGE_HELPER))["TOKEN_PATTERN"]
     _, sync = _polkit_unit_regexes()
