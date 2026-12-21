@@ -73,13 +73,15 @@ def collection_digest(files: dict[str, bytes]) -> str:
 
 def remove_collection(path: Path) -> None:
     try:
-        with directory(path):
-            pass
+        with directory(path.parent) as parent:
+            info = os.lstat(path.name, dir_fd=parent)
+            if stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(path.name, dir_fd=parent)
+            else:
+                os.unlink(path.name, dir_fd=parent)
+            os.fsync(parent)
     except FileNotFoundError:
-        return
-    with directory(path.parent) as parent:
-        shutil.rmtree(path.name, dir_fd=parent)
-        os.fsync(parent)
+        pass
 
 
 def app_id(value: str) -> str:
@@ -292,6 +294,7 @@ class Store:
                 yield app, files
 
     def cleanup(self) -> None:
+        apps = self.root / "apps"
         names = self.app_entries()
         for name in names:
             work = WORK_COLLECTION.fullmatch(name)
@@ -299,11 +302,12 @@ class Store:
                 continue
             kind, app = work.groups()
             if kind == "old" and app not in names:
-                with directory(self.root / "apps" / name), directory(self.root / "apps") as parent:
-                    os.rename(name, app, src_dir_fd=parent, dst_dir_fd=parent)
-                    os.fsync(parent)
-            else:
-                remove_collection(self.root / "apps" / name)
+                with directory(apps) as parent:
+                    if stat.S_ISDIR(os.lstat(name, dir_fd=parent).st_mode):
+                        os.rename(name, app, src_dir_fd=parent, dst_dir_fd=parent)
+                        os.fsync(parent)
+                        continue
+            remove_collection(apps / name)
 
     def install(self, app: str, name: str, source: Path) -> None:
         app_id(app)
@@ -341,25 +345,25 @@ class Store:
             staging, previous = f".replace-{app}", f".old-{app}"
             with directory(apps, create=True) as parent:
                 try:
-                    info = os.stat(app, dir_fd=parent, follow_symlinks=False)
+                    info = os.lstat(app, dir_fd=parent)
                 except FileNotFoundError:
-                    existing = False
-                else:
-                    if not stat.S_ISDIR(info.st_mode):
-                        raise StoreError("Existing app collection must be a directory without symlinks")
+                    info = None
+                backup = info is not None and stat.S_ISDIR(info.st_mode)
+                if backup:
                     with directory(apps / app):
                         pass
-                    existing = True
                 with directory(apps / staging, create=True) as stage:
                     for name, data in candidate.items():
                         atomic_file(apps / staging / f"{name}.bin", data)
                     os.fsync(stage)
-                if existing:
+                if backup:
                     os.rename(app, previous, src_dir_fd=parent, dst_dir_fd=parent)
                     os.fsync(parent)
+                elif info is not None:
+                    os.unlink(app, dir_fd=parent)
                 os.rename(staging, app, src_dir_fd=parent, dst_dir_fd=parent)
                 os.fsync(parent)
-                if existing:
+                if backup:
                     remove_collection(apps / previous)
         return digest
 

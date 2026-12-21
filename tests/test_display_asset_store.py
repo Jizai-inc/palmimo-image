@@ -673,28 +673,34 @@ def test_sync_reports_exhausted_repack(
     assert result["reason"] == "insufficient_contiguous_space_after_repacking"
 
 
-@pytest.mark.parametrize("link_type", ["directory", "entry"])
-def test_uninstall_does_not_follow_symlinks(
+@pytest.mark.parametrize(
+    "name, entry_type",
+    [("junkfile", "file"), ("zip.file", "file"), ("zip.link", "link"), ("zip.demo", "directory")],
+)
+def test_uninstall_removes_app_entry_without_following_symlinks(
     rig: tuple[Any, Flash],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    link_type: str,
+    name: str,
+    entry_type: str,
 ) -> None:
     paths, _ = rig
     outside = tmp_path / "outside"
     outside.mkdir()
     target = outside / "keep.bin"
     target.write_bytes(asset())
-    app = paths.assets / "apps/zip.demo"
+    app = paths.assets / "apps" / name
     app.parent.mkdir(parents=True)
-    if link_type == "directory":
+    if entry_type == "file":
+        app.write_bytes(b"broken")
+    elif entry_type == "link":
         app.symlink_to(outside, target_is_directory=True)
     else:
         app.mkdir()
         (app / "keep.bin").symlink_to(target)
-    code, _result = invoke(monkeypatch, capsys, "uninstall", "zip.demo")
-    assert (code == 0) is (link_type == "entry")
+    assert invoke(monkeypatch, capsys, "uninstall", name) == (0, {"ok": True, "reason": None})
+    assert not app.exists() and not app.is_symlink()
     assert target.read_bytes() == asset()
 
 
@@ -937,6 +943,33 @@ def test_asset_mutation_repairs_damaged_collection(
         assert {p.name: p.read_bytes() for p in damaged_collection.iterdir()} == {"new.bin": data}
     else:
         assert not damaged_collection.exists()
+
+
+@pytest.mark.parametrize("entry_type", ["file", "symlink"])
+def test_replace_publishes_over_non_directory_app_entry(
+    rig: tuple[Any, Flash],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    entry_type: str,
+) -> None:
+    paths, _ = rig
+    target = paths.assets / "apps/zip.demo"
+    target.parent.mkdir(parents=True)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep")
+    if entry_type == "file":
+        target.write_bytes(b"broken")
+    else:
+        target.symlink_to(outside)
+    source = tmp_path / "staging"
+    source.mkdir()
+    (source / "new.bin").write_bytes(asset())
+    code, result = invoke(monkeypatch, capsys, "replace", "zip.demo", str(source))
+    assert code == 0, result
+    assert not target.is_symlink()
+    assert {p.name: p.read_bytes() for p in target.iterdir()} == {"new.bin": asset()}
+    assert outside.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize(
@@ -1184,18 +1217,30 @@ def test_interrupted_replace_restores_previous_collection_and_can_be_retried(
 
 
 @pytest.mark.parametrize("action", ["replace", "uninstall", "status"])
+@pytest.mark.parametrize("entry_type", ["directory", "file", "symlink"])
 def test_store_entries_clean_abandoned_collections(
     rig: tuple[Any, Flash],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     action: str,
+    entry_type: str,
 ) -> None:
     paths, _ = rig
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.bin").write_bytes(asset())
+    apps = paths.assets / "apps"
+    apps.mkdir(parents=True)
     for name in (".replace-zip.old", ".old-zip.old"):
-        directory = paths.assets / "apps" / name
-        directory.mkdir(parents=True)
-        (directory / "a.bin").write_bytes(asset())
+        entry = apps / name
+        if entry_type == "directory":
+            entry.mkdir()
+            (entry / "a.bin").write_bytes(asset())
+        elif entry_type == "file":
+            entry.write_bytes(b"broken")
+        else:
+            entry.symlink_to(outside, target_is_directory=True)
     source = tmp_path / "staging"
     source.mkdir()
     args = (
@@ -1205,8 +1250,15 @@ def test_store_entries_clean_abandoned_collections(
         if action == "uninstall"
         else ("status", "--json")
     )
-    assert invoke(monkeypatch, capsys, *args)[0] == 0
-    assert not list((paths.assets / "apps").glob(".*"))
+    code, result = invoke(monkeypatch, capsys, *args)
+    assert code == 0, result
+    assert not list(apps.glob(".*"))
+    restored = apps / "zip.old"
+    if entry_type == "directory":
+        assert (restored / "a.bin").read_bytes() == asset()
+    else:
+        assert not restored.exists() and not restored.is_symlink()
+    assert (outside / "keep.bin").read_bytes() == asset()
 
 
 @pytest.mark.parametrize("app", [".replace-x", ".replace-zip.demo", ".old-zip.demo"])

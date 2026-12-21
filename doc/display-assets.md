@@ -257,11 +257,11 @@ store の `.lock` は `status`・`replace`・`uninstall`・`override`・`install
 ### 保存の入口（root、Portal が sudo で呼ぶ）
 
 - `assets replace <app ID> <dir>`: Portal の staging ディレクトリの直下を、すべて有効な `<name>.bin` の通常ファイルとして symlink を辿らず読み、全件 inspect する。標準集合全体＋候補集合の容量条件も検査し、不合格なら現在の集合を変更しない。
-  保存前に store ロックを待って取り、容量はロック内でも再確認する。`apps/.replace-<app ID>/` に全件を原子的に保存して fsync → 旧集合があれば `.old-<app ID>` に rename → 新集合を `apps/<app ID>` に rename → 親を fsync → 旧集合を削除する。空の候補はアプリの集合を削除する。
+  保存前に store ロックを待って取り、容量はロック内でも再確認する。`apps/.replace-<app ID>/` に全件を原子的に保存して fsync → 旧集合があれば `.old-<app ID>` に rename → 新集合を `apps/<app ID>` に rename → 親を fsync → 旧集合を削除する。保存先の名前に通常ファイルや symlink がある場合は、新集合を公開する前にその項目を削除する。空の候補はアプリの集合を削除する。
   成功時は `{"ok":true,"reason":null,"digest":"<64 桁の小文字 hex>"}` を返す。空の候補で削除した場合も、空入力の digest を返す。失敗時は `{"ok":false,"reason":"<理由>"}` を返し、容量不足の場合は `short_by` も含む。
-  2 回の rename の間で中断された場合、次の replace・uninstall・status の冒頭で `.old-<app ID>` を元へ戻し、旧集合に戻る。公開済みの集合があれば旧集合を削除し、`.replace-<app ID>` は常に捨てる。作業用の名前として扱うのは、有効なアプリ ID を接尾辞に持つこの 2 種類。sync は指定された `apps/<app ID>/` だけを読む。
+  2 回の rename の間で中断された場合、次の replace・uninstall・status の冒頭で `.old-<app ID>` のディレクトリを元へ戻し、旧集合に戻る。公開済みの集合があれば旧集合を削除する。`.old-<app ID>` の通常ファイルや symlink、および `.replace-<app ID>` は常に捨てる。作業用の名前として扱うのは、有効なアプリ ID を接尾辞に持つこの 2 種類。sync は指定された `apps/<app ID>/` だけを読む。
 - `assets install <app ID> <name> <変換済みの .bin>`（手動互換用。Portal は replace を使う）: `inspect` で検査し直してから `apps/<app ID>/<name>.bin` に置く。
-- `assets uninstall <app ID>`: そのアプリの分を消す（Flash の分は次に場所が要るときに外れる）。status に出た ID 形式に合わないディレクトリも、その名前を `assets uninstall -- <ディレクトリ名>` に渡すと削除できる。
+- `assets uninstall <app ID>`: そのアプリの分を消す（Flash の分は次に場所が要るときに外れる）。status に出た ID 形式に合わない項目も、その名前を `assets uninstall -- <項目名>` に渡すと削除できる。symlink の場合はリンク自体を削除する。
 - `assets override <name> <変換済みの .bin>` / `assets override --reset <name>`: 標準集合の既定 `.bin` がある名前を差し替え／標準に戻す。目録への掲載は条件にせず、system.* も受け付ける。差し替え・reset とも、候補（reset は既定の中身）を反映した標準集合＋有効な各アプリの組について、本体と FW 目録の容量をロック内で検査する。有効な組が無ければ標準集合だけを検査する。不足時は `ok:false` と最大の不足量を `short_by` で返し、現在の差し替えを残す。標準集合から消えた孤児の名前の reset は容量検査なしで削除できる。
 - install・uninstall・override の出力は `ok`（真偽値）と `reason`（成功時は `null`）を含む。Portal は変換器を user で動かし、結果の `.bin` を保存操作に渡す。
 
@@ -275,7 +275,7 @@ store の `.lock` は `status`・`replace`・`uninstall`・`override`・`install
 
 standard は標準集合の名前順。bytes/kind/params は有効な差し替えを反映し、default_* は既定の .bin。params は inspect で得る sid の一覧。
 apps の有効な組では、bytes は 4KB 単位の占有量の和、largest は最大の 1 個、names は `.bin` のファイル名順で拡張子を除いた名前を返す。
-空のディレクトリ、inspect に失敗した `.bin`、symlink、サブディレクトリ、`.bin` 以外の項目などで組を読めない場合は、その組に `invalid: true` と短い `reason` を返す。ID 形式に合わないディレクトリも、ディレクトリ名をそのままキーに使う。無効な組は容量計算から除く。
+空のディレクトリ、inspect に失敗した `.bin`、symlink、サブディレクトリ、`.bin` 以外の項目などで組を読めない場合は、その組に `invalid: true` と短い `reason` を返す。`apps/` 直下の通常ファイルや symlink、ID 形式に合わないディレクトリも、その項目名をキーにして同じ形式で返す。無効な組は容量計算から除く。
 orphan_overrides は overrides に残り、現在の標準集合には無い名前。作業用の項目はロック取得後に復旧または削除するため、apps 一覧から除外される。
 
 `status` と `replace` の digest は同じ定義を使う。拡張子を除いた名前の文字列を昇順に並べ、各 `<name>.bin` について `name + "\0" + sha256(ファイルの全バイト) の小文字 hex + "\n"` を連結し、その ASCII バイト列の SHA-256 を小文字 hex で返す。`\0` は NUL、`\n` は LF とする。空の組の値は空入力の SHA-256（`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`）。
