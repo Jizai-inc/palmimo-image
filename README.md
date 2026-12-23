@@ -214,9 +214,7 @@ attaching any asset.
 Publish the `palmimo-portal` release that `pigen/config`'s
 `PALMIMO_PORTAL_TAG` and `platform/manifest.json`'s `requires_portal` name
 first. Then push the image tag: `release.yml` creates a draft release and
-attaches the platform bundle. Publish the draft. When the release comes with
-a new official-app catalog, publish its `examples-v*` release in
-palmimo-devkit after that.
+attaches the platform bundle. Publish the draft.
 
 A release carries only the platform bundle. The SD image itself is not
 attached: it is built from the release tag with `tools/make_image.py` (see

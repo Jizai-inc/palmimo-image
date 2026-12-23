@@ -1136,7 +1136,7 @@ def test_app_sync_helper_venv_argv_is_unaffected_by_an_ancestor_python_version_f
     # --python ">=3.12"` picked the system 3.13, then `uv sync` found an
     # ancestor `.python-version` pinning 3.12 and recreated the venv with a
     # downloaded 3.12). A monorepo checkout containing the project (e.g.
-    # examples/teleop inside a full devkit clone) has one at its workspace
+    # an app directory inside a larger repository clone) has one at its workspace
     # root pinning an unrelated version. Both commands' argv must come from
     # the project's requires-python alone, never from that file.
     stub_dir = tmp_path / "stub-bin"
